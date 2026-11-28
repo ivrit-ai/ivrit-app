@@ -212,6 +212,19 @@ public class TurboGpuTest {
     }
 
     @Test
+    public void recordingsAreTurbosOnGalaxyS23sAndLater() {
+        for (String model : new String[] {"SM-S911B", "SM-S918U1", "SM-S7110", "SM-S921B", "SM-S928N", "SM-S721B",
+                "SM-S931B", "SM-S937B", "SM-S938U", "SM-S731B", "SM-S942B", "SM-S948B"}) {
+            assertTrue(model, Turbo.galaxy("samsung", model));
+        }
+        for (String model : new String[] {"SM-S908B", "SM-S901E", "SM-G998B", "SM-A556B", "SM-F946B", "SM-S767VL", "SM-S727VL", "Pixel 8a"}) {
+            assertFalse(model, Turbo.galaxy("samsung", model));
+        }
+        assertFalse(Turbo.galaxy("Google", "SM-S931B"));
+        assertFalse(Turbo.galaxy("samsung", null));
+    }
+
+    @Test
     public void agreementCountsWordsInOrder() {
         assertEquals(1.0, TurboGpu.agreement("בפרק של היום, מתארחת", "בפרק של היום מתארחת."), 1e-9);
         assertEquals(0.75, TurboGpu.agreement("אחת שתיים שלוש ארבע", "אחת שתיים חמש ארבע"), 1e-9);

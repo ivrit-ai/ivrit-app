@@ -10,8 +10,8 @@
         "popup": "boolean: messages show on screen (Android: the channel's importance; iPhone: banners allowed)",
         "platform": "\"android\" | \"ios\": for wording only (which settings to describe), never for behaviour",
         "importance": "number, Android only: the channel's importance",
-        "features": "string[], optional: what this shell can do beyond the contract's common methods (\"watchFolders\", \"localTranscription\", \"appSettings\", \"saveFiles\", \"readShared\", \"bundledModel\", \"turboModel\")",
-        "turbo": "optional, Android from the build that offers Turbo to every capable phone: {offered: boolean, why: absent where offered, else \"android\" | \"processor\" | \"memory\" | \"library\" (the phone cannot run it) | \"slow\" | \"failing\" (given up on it)}: the page tells the user once"
+        "features": "string[], optional: what this shell can do beyond the contract's common methods (\"watchFolders\", \"localTranscription\", \"appSettings\", \"saveFiles\", \"readShared\", \"bundledModel\", \"turboModel\" (Android: Galaxy S23s and later), \"benchmark\" (Android: any phone that can run Turbo))",
+        "turbo": "optional, Android from the build that offers Turbo to every capable phone: {offered: boolean, why: absent where offered, else \"android\" | \"processor\" | \"memory\" | \"library\" (the phone cannot run it) | \"phone\" (it can, for the benchmark only: not a Galaxy S23 or later) | \"slow\" | \"failing\" (given up on it)}: the page tells the user once"
       }
     },
     "requestPermission": {

@@ -1691,6 +1691,8 @@ const transcriptionHost = {
   // Whether what this device transcribes comes with speakers (above), for the texts
   // that say what transcribing here gives.
   deviceSpeakers: () => deviceSpeakers,
+  // The phone's speed test (the Lab's), on phones that run Turbo for it only too.
+  canBenchmark: () => Boolean(shell && nativeStatus?.features?.includes("benchmark")),
   canOpenAppSettings: () => Boolean(shell && nativeStatus?.features?.includes("appSettings")),
   openAppSettings: () => shell?.ivrit.openAppSettings().catch(() => {}),
 };

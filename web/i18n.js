@@ -204,6 +204,7 @@ const STRINGS = {
         processor: "its processor lacks what the model needs",
         memory: "it has less than 4 GB of memory",
         library: "the model's engine doesn't start on it",
+        phone: "for now it's offered only on Galaxy S23 and later",
         slow: "it turned out too slow for it",
         failing: "the model failed on it several times",
       })[why] ?? "it can't run it"}. Recordings transcribed on the phone use the small model instead: less accurate, and without telling speakers apart. Transcribing on ivrit.ai's servers isn't affected.${
@@ -502,6 +503,7 @@ const STRINGS = {
         processor: "המעבד שלו לא תומך במה שהמודל צריך",
         memory: "יש לו פחות מ-4GB זיכרון",
         library: "מנוע המודל לא עולה עליו",
+        phone: "בינתיים הוא מוצע רק ב-Galaxy S23 ואילך",
         slow: "התברר שהוא איטי מדי בשבילו",
         failing: "המודל נכשל עליו כמה פעמים",
       })[why] ?? "הוא לא יכול להריץ אותו"}. הקלטות שמתומללות בטלפון יתומללו במודל הקטן: פחות מדויק, ובלי זיהוי דוברים. התמלול בשרתים של ivrit.ai לא מושפע.${
@@ -803,6 +805,7 @@ STRINGS.yi = {
       processor: "זײַן פּראָצעסאָר שטיצט ניט וואָס דער מאָדעל דאַרף",
       memory: "ער האָט ווייניקער ווי 4GB זכּרון",
       library: "דער מאָדעלס מאָטאָר הייבט זיך ניט אָן אויף אים",
+      phone: "דערווײַל ווערט ער אָנגעבאָטן נאָר אויף Galaxy S23 און שפּעטער",
       slow: "ער האָט זיך אַרויסגעוויזן צו פּאַמעלעך דערפֿאַר",
       failing: "דער מאָדעל איז אויף אים דורכגעפֿאַלן עטלעכע מאָל",
     })[why] ?? "ער קען אים ניט לויפֿן"}. רעקאָרדירונגען וואָס ווערן טראַנסקריבירט אויפֿן טעלעפֿאָן ניצן אַנשטאָט דעם קליינעם מאָדעל: ווייניקער גענוי, און אָן רעדנדיקע. טראַנסקריבירן אויף ivrit.ai׳ס סערווערס ווערט ניט באַווירקט.${

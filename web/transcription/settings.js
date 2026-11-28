@@ -119,7 +119,7 @@ async function phoneModel(host, onModel) {
   } catch {
     current = null;
   }
-  if (!current) return null;
+  if (!current) return host.canBenchmark?.() ? benchmarkLinks(host) : null;
   const shown = PHONE_MODELS[current.model] ? current.model : "q8_0";
   const model = el("span", { text: tr(`phoneModel_${shown}`, { megabytes: PHONE_MODELS[shown] }) });
   const processor = el("select", { class: "tr-select", "aria-label": tr("phoneProcessorTitle") },
@@ -162,10 +162,15 @@ async function phoneModel(host, onModel) {
     el("label", { class: "tr-field" }, [el("span", { text: tr("phoneModelTitle") }), model, note]),
     processorField,
     ...(decodingField ? [decodingField] : []),
-    // How fast this phone transcribes, and how it does among others.
-    el("div", { class: "row" }, [
-      el("a", { class: "btn", href: "/lab/#phone-bench", text: tr("phoneBenchmark") }),
-      el("a", { class: "btn quiet", href: "/bench/", text: tr("phoneLeaderboard") }),
-    ]),
+    benchmarkLinks(host),
+  ]);
+}
+
+// How fast this phone transcribes, and how it does among others: on phones that run
+// Turbo for the speed test only too (not a Galaxy S23 or later).
+function benchmarkLinks({ el }) {
+  return el("div", { class: "row" }, [
+    el("a", { class: "btn", href: "/lab/#phone-bench", text: tr("phoneBenchmark") }),
+    el("a", { class: "btn quiet", href: "/bench/", text: tr("phoneLeaderboard") }),
   ]);
 }

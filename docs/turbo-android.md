@@ -65,7 +65,8 @@ Open to comment; each with what it rests on.
 4. **Who is offered Turbo:** Android 9 on, 4 GB (q4_0 below 8: decision 27),
    arm64 with dot products and half floats (decision 28; Galaxy S23s and later
    with 8 GB before: decisions 24-26)
-   (`asimddp`, `asimdhp`). The library is built for `armv8.2-a+dotprod+fp16`:
+   (`asimddp`, `asimdhp`). That is who runs the benchmark; recordings are
+   Turbo's on Galaxy S23s and later only (decision 31). The library is built for `armv8.2-a+dotprod+fp16`:
    a phone without them would crash, so that check is a must, not a nicety.
    Up to build 272: any such phone with about 6 GB.
 
@@ -433,7 +434,8 @@ Open to comment; each with what it rests on.
     one: `SRC0_Q4_0`, the block's 16 bytes' low halves weights 0-15, high 16-31).
 
 28. **Turbo on every capable phone, the zipformer wherever Turbo does not work
-    out** (2026-11-25; `Turbo.supported`): arm64 with dot products and half floats,
+    out** (2026-11-25; `Turbo.supported`; recordings on Galaxy S23s and later
+    again since decision 31, the benchmark still everywhere): arm64 with dot products and half floats,
     Android 9 on, 4 GB (a 4 GB phone reports about 3.4 GiB; the floor is 3), no
     longer Galaxy S23s alone (a Galaxy S22 Ultra's Lab had no speed test). What
     keeps a phone from getting stuck:
@@ -507,6 +509,21 @@ Open to comment; each with what it rests on.
     kept: 130 s for 297 s on the screen (before: 190 s, or hung), check 11.6 s
     against 5.1 s with the screen off (before: hung), and 394 s on four cores
     when that run came back hours later in the background (before: hung).
+
+31. **Recordings on Galaxy S23s and later, the benchmark on every capable phone**
+    (2026-11-28; `Turbo.galaxy`, `Turbo.chosen`). Turbo transcribes recordings only
+    on a Galaxy S23 or later, every edition (Plus, Ultra, Edge, FE), Android 13 on,
+    by Samsung's model number: SM-S91x-S99x, SM-S711, S721, S731 and on (not the
+    S22's S90x, nor the carriers' SM-S7x7 of years ago). Other phones that can run
+    it (decision 28's) run it for the Lab's speed test only: no download ahead
+    (PrepareWorker), no GPU check of their own, no Turbo settings (the shell's
+    `turboModel`; `benchmark` stays, and Settings keeps the speed test's link), and
+    recordings on the zipformer. The page tells them once why (`turbo.why`
+    "phone"). Their downloaded model is let go when the app opens with no run
+    going (a benchmark downloads it again). Other phones' GPUs and speeds are not
+    known well enough to transcribe a user's recordings with; their speed tests
+    are how they become known. Japan's carrier models (SC-51D, SCG19 and the like)
+    are not matched.
 
 ## Verified, and not yet
 
