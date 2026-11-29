@@ -53,16 +53,67 @@ enum Shares {
                 }
             }
         }
-        guard let name else { return false }
-        let ext = (name as NSString).pathExtension.lowercased()
+        guard var name else { return false }
+        var ext = (name as NSString).pathExtension.lowercased()
+        var mime = mimeType(ext: ext, type: type)
+        if ext.isEmpty { ext = type.preferredFilenameExtension ?? "" }
+        if await keepSoundOnly(target, ext: ext, id: id) {
+            name = (name as NSString).deletingPathExtension + ".m4a"
+            mime = "audio/mp4"
+            ext = "m4a"
+        }
         let meta: [String: Any] = [
             "name": name,
-            "type": mimeType(ext: ext, type: type),
-            "durationMs": await durationMs(target),
+            "type": mime,
+            "durationMs": await durationMs(target, ext: ext),
             "origin": originOf(name),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: meta) else { return false }
         return FileManager.default.createFile(atPath: metaURL(id).path, contents: data)
+    }
+
+    /// A video's sound in its place, as an .m4a: only the sound is transcribed, and
+    /// a phone video is many times its sound's size (a minute of camera video is
+    /// often over Eliezer's 20 MB, and the page would have to hold all of it to
+    /// decode it). The sound is copied out as it is where MP4 takes its codec, else
+    /// re-encoded as AAC; both stream from disk, so the share extension's small
+    /// memory is enough. False (the video kept as it is) for audio, or when the
+    /// sound could not be taken out.
+    private static func keepSoundOnly(_ url: URL, ext: String, id: String) async -> Bool {
+        await opened(url, ext: ext) { await keepSoundOnly(url, reading: $0, id: id) }
+    }
+
+    private static func keepSoundOnly(_ url: URL, reading: URL, id: String) async -> Bool {
+        let asset = AVURLAsset(url: reading)
+        guard (try? await asset.loadTracks(withMediaType: .video))?.isEmpty == false,
+              let audio = try? await asset.loadTracks(withMediaType: .audio), let first = audio.first,
+              let range = try? await first.load(.timeRange) else { return false }
+        // The sound alone: exporting the asset itself would carry the picture along.
+        let composition = AVMutableComposition()
+        guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid),
+              (try? track.insertTimeRange(range, of: first, at: .zero)) != nil else { return false }
+        let sound = dir.appendingPathComponent(id + ".m4a")
+        for preset in [AVAssetExportPresetPassthrough, AVAssetExportPresetAppleM4A] {
+            try? FileManager.default.removeItem(at: sound)
+            guard let export = AVAssetExportSession(asset: composition, presetName: preset),
+                  export.supportedFileTypes.contains(.m4a) else { continue }
+            export.outputURL = sound
+            export.outputFileType = .m4a
+            await export.export()
+            if export.status == .completed, (try? FileManager.default.replaceItemAt(url, withItemAt: sound)) != nil { return true }
+        }
+        try? FileManager.default.removeItem(at: sound)
+        return false
+    }
+
+    /// AVFoundation goes by a file's extension, and cannot open one without (the kept
+    /// file has none): body reads it through a hard link that has ext, gone after.
+    private static func opened<T>(_ url: URL, ext: String, _ body: (URL) async -> T) async -> T {
+        let link = dir.appendingPathComponent(url.lastPathComponent + "-open." + ext)
+        try? FileManager.default.removeItem(at: link)
+        guard !ext.isEmpty, (try? FileManager.default.linkItem(at: url, to: link)) != nil else { return await body(url) }
+        defer { try? FileManager.default.removeItem(at: link) }
+        return await body(link)
     }
 
     /// A sender's suggested name, given the file's extension when it lacks one.
@@ -91,10 +142,11 @@ enum Shares {
     }
 
     /// How long the recording is, or -1 if it cannot be read: the app sends short ones to Eliezer.
-    private static func durationMs(_ url: URL) async -> Int64 {
-        let asset = AVURLAsset(url: url)
-        guard let duration = try? await asset.load(.duration), duration.isNumeric else { return -1 }
-        return Int64((duration.seconds * 1000).rounded())
+    private static func durationMs(_ url: URL, ext: String) async -> Int64 {
+        await opened(url, ext: ext) { reading in
+            guard let duration = try? await AVURLAsset(url: reading).load(.duration), duration.isNumeric else { return -1 }
+            return Int64((duration.seconds * 1000).rounded())
+        }
     }
 
     /// Tells the app files are waiting: now, if it is running, and when it next opens.
@@ -155,5 +207,7 @@ enum Shares {
         guard valid(id) else { return }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(id))
         try? FileManager.default.removeItem(at: metaURL(id))
+        // A video's sound, left half made where copying it out was cut short.
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(id + ".m4a"))
     }
 }
