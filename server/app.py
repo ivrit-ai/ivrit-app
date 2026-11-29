@@ -756,9 +756,9 @@ async def emit_upload_error(
     *,
     status_code: int = 400,
     i18n_vars: Optional[dict] = None,
-    details: Optional[str] = None,
 ):
-    """Send a terminal error event to the streaming client."""
+    """Send a terminal error event to the streaming client: an i18n key (and its
+    variables), never the exception behind it, which goes to the log only."""
     payload = {
         "error": error_key,
         "i18n_key": error_key,
@@ -766,8 +766,6 @@ async def emit_upload_error(
     }
     if i18n_vars:
         payload["i18n_vars"] = i18n_vars
-    if details:
-        payload["details"] = details
     await emit_upload_event(job_id, "error", payload)
 
 
@@ -3676,12 +3674,10 @@ async def save_runpod_key(request: Request):
     if not endpoint_result["success"]:
         # The key already passed the balance check, so this is a RunPod or configuration
         # problem rather than a bad key; 5xx tells the cookie migration to retry later.
+        # What went wrong is ours to read (the log), not the user's.
+        log_message(f"{get_user_email(request)}: RunPod endpoint check failed: {endpoint_result.get('error', '')}")
         return JSONResponse(
-            {
-                "error": "errorEndpointCheckFailed",
-                "i18n_key": "errorEndpointCheckFailed",
-                "i18n_vars": {"details": endpoint_result.get("error", "")},
-            },
+            {"error": "errorEndpointCheckFailed", "i18n_key": "errorEndpointCheckFailed"},
             status_code=502,
         )
 
@@ -4113,10 +4109,10 @@ async def upload_file(
         # Clean up temp file if it exists
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
+        # The exception (paths, internals) is in the log above, never in the answer.
         return JSONResponse({
             "error": "errorUploadFailed",
             "i18n_key": "errorUploadFailed",
-            "i18n_vars": {"details": str(e)}
         }, status_code=200)
 
     # Estimate duration based on file size: 1 minute per 1MB (for transcoding progress only)
@@ -4493,7 +4489,7 @@ async def handle_transcoding(job_id: str):
             temp_files[job_id] = input_path
         except Exception as e:
             log_message(f"Error replacing file after transcoding for job {job_id}: {str(e)}")
-            await emit_upload_error(job_id, "errorInternalServer", details="transcoding_replace_failed")
+            await emit_upload_error(job_id, "errorInternalServer")
             if job_id in transcoding_running_jobs:
                 del transcoding_running_jobs[job_id]
             cleanup_temp_file(job_id)
@@ -4720,10 +4716,10 @@ async def validate_upload_request_metadata(
     if normalized_runpod_token:
         endpoint_result = await check_runpod_endpoint(normalized_runpod_token)
         if not endpoint_result["success"]:
+            log_message(f"RunPod endpoint check failed before an upload: {endpoint_result.get('error', '')}")
             return None, JSONResponse({
                 "error": "errorEndpointCheckFailed",
                 "i18n_key": "errorEndpointCheckFailed",
-                "i18n_vars": {"details": endpoint_result.get('error', '')}
             }, status_code=400)
 
         if endpoint_result.get("needs_wait", False):
@@ -5384,14 +5380,14 @@ async def transcribe_job(job_desc, hub_entry=None):
             await db.incr_stat("job_timeouts_private", 1)
         log_message(f"Error in transcription job {job_id}: {str(e)}")
         failure_reason = "errorTranscriptionTimeout"
-        await emit_upload_error(job_id, "errorInternalServer", details=str(e))
+        await emit_upload_error(job_id, failure_reason)
         await record_unfinished_job(job_desc, "timeout")
         await notify_job_finished(job_desc, "failed", None)
     except Exception as e:
         log_message(f"Error in transcription job {job_id}: {str(e)}")
         # A cause named before the error was raised (no RunPod endpoint) is kept.
         failure_reason = failure_reason or "errorTranscriptionFailed"
-        await emit_upload_error(job_id, "errorInternalServer", details=str(e))
+        await emit_upload_error(job_id, failure_reason)
         await record_unfinished_job(job_desc, "failed")
         await notify_job_finished(job_desc, "failed", None)
     finally:

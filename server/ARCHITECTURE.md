@@ -745,7 +745,9 @@ independent of the transcription job's fate.
 - `youtube_download_started` — YouTube download began
 - `youtube_download_progress` — YouTube download percent
 - `youtube_download_complete` — YouTube download finished
-- `error` — terminal error event
+- `error` — terminal error event: `{error, i18n_key, status_code, i18n_vars?}`, an i18n key the
+  page puts into words. Never an exception's text: that goes to the log only, and the clients
+  show no raw error strings (`serverError`, `translateServerError`)
 
 Events are pushed via `upload_event_streams` dict (job_id → asyncio.Queue), emitted with `emit_upload_event()`, and streamed to client via `upload_event_generator()`.
 
