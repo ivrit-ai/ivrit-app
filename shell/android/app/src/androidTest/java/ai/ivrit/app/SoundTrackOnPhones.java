@@ -38,6 +38,9 @@ public class SoundTrackOnPhones {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Uri video = Uri.fromFile(fixture(context, "hebrew-12s.mp4"));
         assertTrue(SoundTrack.hasVideo(context, video));
+        assertTrue(SoundTrack.hasAudio(context, video));
+        // Unreadable: never taken for silent.
+        assertTrue(SoundTrack.hasAudio(context, Uri.fromFile(new File(context.getCacheDir(), "missing.mp4"))));
         File sound = new File(context.getCacheDir(), "sound" + SoundTrack.EXTENSION);
         assertTrue(SoundTrack.extract(context, video, sound));
         assertFalse(SoundTrack.hasVideo(context, Uri.fromFile(sound)));

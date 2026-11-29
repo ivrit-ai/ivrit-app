@@ -39,6 +39,11 @@ public class FolderWatchWorker extends Worker {
     // A watched camera folder (DCIM) means its videos are transcribed: that is
     // what watching it asks for, within the watch's shortest and longest.
     private static final String[] VIDEO = { ".mp4", ".m4v", ".mov", ".mkv", ".3gpp", ".3g2" };
+    // Videos are taken only when made after the first look that took them (this
+    // build's): a folder watched for its audio before, WhatsApp's Media say, holds
+    // every video since its watch began, which would otherwise all go at once.
+    private static final String VIDEOS_SINCE = "videos_since";
+    private long videosSince;
 
     public FolderWatchWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -67,6 +72,7 @@ public class FolderWatchWorker extends Worker {
     public Result doWork() {
         Context context = getApplicationContext();
         boolean signedIn = !Store.appToken(context).isEmpty();
+        videosSince = videosSince(context);
         for (Watches.Watch watch : Watches.all(context)) {
             if (isStopped()) break;
             if (watch.paused) continue;
@@ -120,10 +126,21 @@ public class FolderWatchWorker extends Worker {
                     if (depth < DEPTH && !name.startsWith(".")) walk(context, watch, tree, id, depth + 1, seen, signedIn);
                     continue;
                 }
-                if (!(isAudio(name, mime) || isVideo(name, mime)) || modified < watch.since || size <= 0) continue;
+                boolean video = !isAudio(name, mime) && isVideo(name, mime);
+                if (!(video || isAudio(name, mime)) || modified < (video ? Math.max(watch.since, videosSince) : watch.since) || size <= 0) continue;
                 consider(context, watch, tree, id, name, mime, size, modified, seen, signedIn);
             }
         }
+    }
+
+    private static synchronized long videosSince(Context context) {
+        android.content.SharedPreferences prefs = context.getSharedPreferences("ivrit_watches", Context.MODE_PRIVATE);
+        long since = prefs.getLong(VIDEOS_SINCE, 0);
+        if (since == 0) {
+            since = System.currentTimeMillis();
+            prefs.edit().putLong(VIDEOS_SINCE, since).apply();
+        }
+        return since;
     }
 
     private static boolean isAudio(String name, String mime) {
@@ -161,7 +178,7 @@ public class FolderWatchWorker extends Worker {
         Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, id);
         Probe probe = probe(context, doc);
         long seconds = probe.seconds;
-        if ((probe.silent && isVideo(name, mime))
+        if ((probe.silent && isVideo(name, mime) && !SoundTrack.hasAudio(context, doc))
             || (seconds >= 0 && (seconds < watch.minSeconds || (watch.maxSeconds > 0 && seconds > watch.maxSeconds)))) {
             file.put("state", "skipped");
             return;

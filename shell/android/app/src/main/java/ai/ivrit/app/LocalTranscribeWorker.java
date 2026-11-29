@@ -787,8 +787,9 @@ public class LocalTranscribeWorker extends Worker {
             }
         }
         String boundary = "----ivrit" + UUID.randomUUID().toString().replace("-", "");
-        HttpURLConnection connection = (HttpURLConnection) new URL(site + "/appdata/local").openConnection();
+        HttpURLConnection connection = null;
         try {
+            connection = (HttpURLConnection) new URL(site + "/appdata/local").openConnection();
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setConnectTimeout(15000);
@@ -827,7 +828,7 @@ public class LocalTranscribeWorker extends Worker {
             if (status != 200) throw new Refused(answer.optString("i18n_key", "failed"));
             return answer.optString("results_id");
         } finally {
-            connection.disconnect();
+            if (connection != null) connection.disconnect();
             //noinspection ResultOfMethodCallIgnored
             if (sound != null) sound.delete();
         }

@@ -47,7 +47,9 @@ function probeDuration(file) {
     const url = URL.createObjectURL(file);
     const done = (seconds) => {
       clearTimeout(timer);
+      media.onloadedmetadata = media.onerror = null;
       media.removeAttribute("src");
+      media.load(); // lets go of the file
       URL.revokeObjectURL(url);
       resolve(Number.isFinite(seconds) && seconds > 0 ? seconds : null);
     };

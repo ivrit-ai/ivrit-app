@@ -240,7 +240,10 @@ transcripts. Deleting a transcript, folder or clip removes it from its index.
   on the spot), plus language, speakers, and filters: minimum and maximum
   length, Wi-Fi only, paused. Audio and video are taken; of a video only its
   sound goes (`SoundTrack`: the audio track copied out as an .m4a, a fraction of
-  the video's size), and a video without sound is passed over.
+  the video's size), and a video without sound is passed over. Videos are taken
+  only when made after the first check that took them (`videos_since`): a folder
+  watched for its audio before (WhatsApp's Media) holds every video since its
+  watch began, which would otherwise all go at once.
 - **Finding new files:** one periodic check (WorkManager, every 15 minutes, the
   minimum) over all watches, and one whenever the app opens. A file is taken
   once its size and modified time are unchanged across two checks (a recording

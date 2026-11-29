@@ -243,5 +243,8 @@ final class Shares {
         new File(dir(context), id).delete();
         //noinspection ResultOfMethodCallIgnored
         new File(dir(context), id + ".json").delete();
+        // A video's sound, left half made where copying it out was cut short.
+        //noinspection ResultOfMethodCallIgnored
+        new File(dir(context), id + SoundTrack.EXTENSION).delete();
     }
 }

@@ -40,6 +40,23 @@ final class SoundTrack {
         }
     }
 
+    /**
+     * Whether the file has sound, by its tracks: true when it cannot be read, so that a
+     * file is passed over as silent only where that is certain (FolderWatchWorker asks
+     * here where MediaMetadataRetriever said no sound, which some phones say of any video).
+     */
+    static boolean hasAudio(Context context, Uri uri) {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(context, uri, null);
+            return track(extractor, "audio/") >= 0;
+        } catch (Exception e) {
+            return true;
+        } finally {
+            extractor.release();
+        }
+    }
+
     /** The name a file gets once only its sound is kept: "clip.mp4" is "clip.m4a". */
     static String renamed(String name) {
         int dot = name.lastIndexOf('.');
