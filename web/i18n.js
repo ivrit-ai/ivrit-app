@@ -249,6 +249,7 @@ const STRINGS = {
     sharedUnnamed: "Recording",
     back: "Back",
     privacy: "Privacy",
+    nerds: "Stats for Nerds",
     helpTitle_nopopup: "Messages won't pop up",
     helpLeadPopup: "They arrive, but wait silently in the notification list. To have them pop up on screen:",
     helpAppDenied: () => [
@@ -548,6 +549,7 @@ const STRINGS = {
     sharedUnnamed: "הקלטה",
     back: "חזרה",
     privacy: "פרטיות",
+    nerds: "Stats for Nerds",
     helpTitle_nopopup: "ההודעות לא קופצות על המסך",
     helpLeadPopup: "הן מגיעות, אבל מחכות בשקט ברשימת ההתראות. כדי שיקפצו על המסך:",
     helpAppDenied: () => [
@@ -850,6 +852,7 @@ STRINGS.yi = {
   sharedUnnamed: "רעקאָרדירונג",
   back: "צוריק",
   privacy: "פּריוואַטקייט",
+  nerds: "Stats for Nerds",
   helpTitle_nopopup: "די אָנזאָגן שפּרינגען ניט אויף אויפֿן עקראַן",
   helpLeadPopup: "זיי קומען אָן, אָבער וואַרטן שטילערהייט אין דער מעלדונג־רשימה. כּדי זיי זאָלן אויפֿשפּרינגען אויפֿן עקראַן:",
   helpAppDenied: () => [

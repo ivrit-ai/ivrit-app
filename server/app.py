@@ -3390,9 +3390,10 @@ async def build_private_vs_free(s: dict, now: float) -> dict:
     }
 
 
-@app.get("/stats", dependencies=[Depends(require_google_login)])
+@app.get("/stats")
 async def get_stats(request: Request):
-    """Get application statistics"""
+    """Application statistics, for anyone (web/nerds/, as transcribe.ivrit.ai's Stats
+    for Nerds): counts, durations and histories only, never a user's files or names."""
     s = await db.get_stats()
     # Calculate current queued jobs by type
     queued_jobs = {SHORT: [], LONG: [], PRIVATE: []}
@@ -3510,6 +3511,11 @@ async def get_stats(request: Request):
             },
         },
         "transcoding": transcoding_stats,
+        # Transcribed on the user's own phone and saved to their Drive (/appdata/local).
+        "on_device": {
+            "transcripts": s.get("local_transcripts", 0),
+            "minutes": s.get("local_minutes", 0.0),
+        },
         "private_vs_free": await build_private_vs_free(s, now_ts),
         "errors": {
             "google_drive": drive_errors,

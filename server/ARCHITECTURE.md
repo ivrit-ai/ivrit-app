@@ -120,7 +120,7 @@ build_bundle.py           PyInstaller bundling script
 | RunPod key | `POST /runpod_key` (verify, store, use for this browser's session), `DELETE /runpod_key` |
 | Push | `GET /sw.js` (unauthenticated), `GET /push/config`, `POST /push/subscribe` |
 | Share target | `POST /share-target` (unauthenticated fallback; the worker normally answers it) |
-| System | `GET /languages`, `POST /client_heartbeat`, `GET /stats` |
+| System | `GET /languages`, `POST /client_heartbeat`, `GET /stats` (unauthenticated: aggregates only, transcripts made on phones included as `on_device`; the app site's page is `/nerds/`, web/nerds/) |
 | On-device benchmark (`bench.py`, app site only, unauthenticated) | `POST /bench/results` (a phone's run of ivrit-ai/turbo-benchmark: stored in `bench_results`, its transcript scored here against `bench/benchmark-he.txt`), `GET /bench/results/{id}`, `GET /bench/top` (each phone's fastest run); pages at `/bench/` (web/bench/) and the app's Lab page |
 
 ## Job Queue
