@@ -3574,14 +3574,14 @@
 
           const data = await response.json()
           if (!response.ok || data.error) {
-            showError(data || (window.I18N ? window.I18N.t("uploadError") : "שגיאת העלאה"))
+            showError(data || { i18n_key: "uploadError" })
             return { ok: false }
           }
 
           return { ok: true, data }
         } catch (error) {
           console.error("Precheck error:", error)
-          showError(window.I18N ? window.I18N.t("uploadError") : "שגיאת העלאה")
+          showError({ i18n_key: "uploadError" })
           return { ok: false }
         }
       }
@@ -4811,35 +4811,26 @@
           if (errorData.startsWith('error') && window.I18N) {
             return window.I18N.t(errorData)
           }
-          return errorData
         }
-        
+
         // If errorData is an object with error field
         if (errorData && typeof errorData === 'object') {
           const error = errorData.error
           const i18nKey = errorData.i18n_key
           const i18nVars = errorData.i18n_vars || {}
-          
-          // Include details field in translation variables if present
-          if (errorData.details) {
-            i18nVars.details = errorData.details
-          }
-          
+
           // If we have an i18n_key field, use it for translation
           if (i18nKey && window.I18N) {
             return window.I18N.t(i18nKey, i18nVars)
           }
-          
+
           // Otherwise, check if error field looks like an i18n key
-          if (error && typeof error === 'string') {
-            if (error.startsWith('error') && window.I18N) {
-              return window.I18N.t(error, i18nVars)
-            }
-            return error
+          if (error && typeof error === 'string' && error.startsWith('error') && window.I18N) {
+            return window.I18N.t(error, i18nVars)
           }
         }
-        
-        // Fallback
+
+        // Anything else (an exception's text, a status line) is not shown: words of our own instead.
         return window.I18N ? window.I18N.t('errorInternalServer') : 'Internal server error'
       }
 

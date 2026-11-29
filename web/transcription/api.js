@@ -1,5 +1,5 @@
 // This site's transcription API (server/app.py), signed in by the server's cookie.
-// Refusals come back as {error, i18n_key, i18n_vars, details}: ApiRefusal carries
+// Refusals come back as {error, i18n_key, i18n_vars}: ApiRefusal carries
 // that, for strings.js serverError() to put into words.
 //
 // Without Google Drive (signed out, or signed in without it), My files is kept on

@@ -76,7 +76,7 @@ const he = {
   jobTypePrivate: "פרטית",
   waitingMsg: "בזמן שאתם ממתינים, אנו מזכירים ש-ivrit.ai הוא פרויקט ללא מטרות רווח.\nכל השירותים שלנו, כולל שירות התמלול בו אתם משתמשים כרגע, ניתנים בחינם.\n\nנודה אם תוכלו לתרום בכדי שנוכל להנגיש את השירות ליותר משתמשים.\n\nניתן לתרום דרך לינק לפטראון בתחתית המסך.\n\nתודה!",
   transcribing: "מתמלל... {progress}%",
-  statusError: "אירעה שגיאה בבדיקת סטטוס העבודה",
+  statusError: "התמלול לא הצליח. נסו לשלוח את הקובץ שוב.",
   verifyChecking: "בודק...",
   runpodSettingsSaved: "הגדרות RunPod נשמרו בהצלחה",
   runpodEndpointWait: "Endpoint חדש נוצר או עודכן. אנא המתן 3 דקות לפני העלאת קבצים.",
@@ -196,7 +196,7 @@ const he = {
   errorNoFileSelected: "לא נבחר קובץ. אנא בחר קובץ להעלאה.",
   errorEmptyFilename: "שם הקובץ ריק. אנא בחר קובץ תקין.",
   errorFileTooLarge: "הקובץ גדול מדי. הגודל המקסימלי המותר הוא {size}.",
-  errorUploadFailed: "העלאת הקובץ נכשלה: {details}",
+  errorUploadFailed: "העלאת הקובץ נכשלה. נסו שוב.",
   errorUnsupportedFileType: "סוג הקובץ {type} אינו נתמך. אנא העלה קובץ אודיו או וידאו תקין.",
   errorTranscodingFailed: "המרת הקובץ נכשלה. ייתכן שסוג הקובץ אינו נתמך או שהקובץ פגום. אנא נסה עם קובץ אחר.",
   errorCannotReadDuration: "לא ניתן לקרוא את משך הקובץ. אנא ודא שהקובץ תקין ונסה שוב.",
@@ -320,8 +320,12 @@ const he = {
   driveFullKeptHere: "ה-Google Drive שלך מלא, אז הטקסט נשמר במכשיר הזה במקום. פנו מקום כדי לשמור לתיקיות.",
   savedWithoutAudio: "ה-Google Drive שלך מלא, אז התמלול נשמר בלי ההקלטה.",
   errorMediaLost: "הקובץ לא נשמר אצלנו עד שהגיע תורו. שלחו אותו שוב.",
+  errorTranscriptionFailed: "שירות התמלול לא הצליח לעבד את הקובץ. נסו לשלוח אותו שוב.",
+  errorTranscriptionTimeout: "התמלול נמשך זמן רב מדי והופסק. נסו לשלוח את הקובץ שוב.",
+  errorTranscriptSaveFailed: "התמלול הסתיים, אבל לא ניתן היה לשמור אותו ב-Google Drive. נסו לשלוח את הקובץ שוב.",
+  errorRunpodEndpointNotFound: "לא נמצא endpoint בחשבון ה-RunPod שלך. בדקו את מפתח ה-RunPod בהגדרות.",
   errorLanguageRequiresPrivateKey: "שפה זו זמינה רק לשימוש עם מפתח RunPod פרטי.",
-  errorEndpointCheckFailed: "שגיאה בבדיקת ה-endpoint: {details}",
+  errorEndpointCheckFailed: "לא ניתן היה להכין את ה-endpoint בחשבון ה-RunPod שלך. נסו שוב בעוד כמה דקות.",
   errorEndpointCreated: "נוצר endpoint חדש עבור המפתח שלך. אנא המתן 3 דקות לפני העלאת קבצים.",
   errorEndpointUpdated: "ה-endpoint שלך עודכן. אנא המתן 3 דקות לפני העלאת קבצים.",
   errorMissingSaveAudio: "Missing save_audio parameter",
@@ -340,7 +344,7 @@ const he = {
   errorFilenameEmpty: "Filename cannot be empty",
   errorFileNotInToc: "File not found in TOC",
   errorTocUpdateFailed: "Failed to update TOC",
-  errorInternalServer: "Internal server error",
+  errorInternalServer: "אירעה שגיאה בשרת. נסו שוב מאוחר יותר.",
   errorBalanceFetchFailed: "Failed to fetch balance",
   errorRunpodKeyVerifyFailed: "לא הצלחנו לאמת את מפתח ה-RunPod. אנא בדוק שהמפתח נכון ונסה שוב.",
   errorRunpodKeySaveFailed: "לא הצלחנו לשמור את מפתח ה-RunPod ב-Google Drive שלך. אנא נסה שוב.",
@@ -468,7 +472,7 @@ const yi = {
   jobTypePrivate: "פּריוואַט",
   waitingMsg: "ווען איר וואַרט, געדענקט אַז ivrit.ai איז אַ נאַן־פּראָפֿיט.\nאַלע אונדזערע דינען, אַרײַנגערעכנט דעם טראַנסקריפּציע־דינסט, זײַנען בחינם.\n\nביטע שטיצט אונדז כּדי צוצוגעבן דעם דינסט פאר מער ניצערס.\n\nמען קען שטיצן דורך פּאַטרעאָן לינק אונטן.\n\nאַ דאַנק!",
   transcribing: "טראַנסקריבירט... {progress}%",
-  statusError: "א טעות בײַם קאָנטראָלירן אַרבעט־סטאַטוס",
+  statusError: "די טראַנסקריפּציע איז דורכגעפֿאַלן. ביטע שיקט די טעקע ווידער.",
   verifyChecking: "באַשטעטיקט...",
   runpodSettingsSaved: "RunPod איינשטעלונגען געוואָרן געראַטעוועט",
   runpodEndpointWait: "אַנדערש אַ נײַער/דערהײַנטיקער Endpoint. וואַרטט 3 מינוט פֿריִער",
@@ -588,7 +592,7 @@ const yi = {
   errorNoFileSelected: "קיין טעקע איז נישט אויסגעקליבן געוואָרן. ביטע קלײַבט אויס אַ טעקע צו אַרויפֿלאָדן.",
   errorEmptyFilename: "דער טעקע־נאָמען איז ליידיק. ביטע קלײַבט אויס אַ גילטיקע טעקע.",
   errorFileTooLarge: "די טעקע איז צו גרויס. דער מעגלעכער העכסטער איז {size}.",
-  errorUploadFailed: "אַרויפֿלאָדן האָט דורכגעפֿאַלן: {details}",
+  errorUploadFailed: "אַרויפֿלאָדן האָט דורכגעפֿאַלן. ביטע פּרוּווט ווידער.",
   errorUnsupportedFileType: "טעקע־סאָרט {type} איז נישט געשטיצט. ביטע לאָדט אַרויף אַ גילטיק אַודיאָ אָדער ווידעא טעקע.",
   errorTranscodingFailed: "קאָנווערסיע פֿון דער טעקע האָט דורכגעפֿאַלן. עס קען זײַן אַז די טעקע־סאָרט איז נישט געשטיצט אָדער די טעקע איז פֿאַרדאָרבן. ביטע פּרוּווט מיט אַן אַנדערער טעקע.",
   errorCannotReadDuration: "מ׳קען נישט אויסלייענען די לענג פֿון דער טעקע. ביטע פֿאַרזיכערט אַז די טעקע איז גילטיק און פּרוּווט ווידער.",
@@ -712,8 +716,12 @@ const yi = {
   driveFullKeptHere: "דײַן Google Drive איז פֿול, איז דער טעקסט געהיט געוואָרן אויף דעם מכשיר. מאַכט פּלאַץ כּדי צו היטן אין די טעקעס.",
   savedWithoutAudio: "דײַן Google Drive איז פֿול, איז דער טראַנסקריפּט געהיט געוואָרן אָן דער רעקאָרדירונג.",
   errorMediaLost: "די טעקע איז פֿאַרלוירן געגאַנגען איידער זי איז געקומען צו דער ריי. ביטע שיקט זי ווידער.",
+  errorTranscriptionFailed: "דער טראַנסקריפּציע־סערוויס האָט נישט געקענט באַאַרבעטן די טעקע. ביטע שיקט זי ווידער.",
+  errorTranscriptionTimeout: "די טראַנסקריפּציע האָט געדויערט צו לאַנג און איז אָפּגעשטעלט געוואָרן. ביטע שיקט די טעקע ווידער.",
+  errorTranscriptSaveFailed: "דער טראַנסקריפּט איז געווען גרייט, אָבער מ׳האָט אים נישט געקענט אָפּהיטן אין Google Drive. ביטע שיקט די טעקע ווידער.",
+  errorRunpodEndpointNotFound: "מ׳האָט נישט געפֿונען קיין Endpoint אין אייער RunPod־חשבון. ביטע קאָנטראָלירט אייער RunPod־שליסל אין די סעטינגס.",
   errorLanguageRequiresPrivateKey: "די שפּראַך איז בלויז פֿאַראַן מיט אַ פּריוואַטן RunPod שליסל.",
-  errorEndpointCheckFailed: "טעות בײַם קאָנטראָלירן Endpoint: {details}",
+  errorEndpointCheckFailed: "מ׳האָט נישט געקענט צוגרייטן דעם Endpoint אין אייער RunPod־חשבון. ביטע פּרוּווט ווידער אין עטלעכע מינוט.",
   errorEndpointCreated: "אַ נײַער Endpoint איז געשאַפֿן געוואָרן פֿאַר אייער שליסל. ביטע וואַרט 3 מינוט איידער איר לאָדט אַרויף טעקעס.",
   errorEndpointUpdated: "אייער Endpoint איז דערהײַנטיקט געוואָרן. ביטע וואַרט 3 מינוט איידער איר לאָדט אַרויף טעקעס.",
   errorMissingSaveAudio: "פֿעלנדיק save_audio פּאַראַמעטער",
@@ -860,7 +868,7 @@ const en = {
   jobTypePrivate: "private",
   waitingMsg: "While you wait, note ivrit.ai is a non-profit. All our services, including this transcription service, are free.\n\nPlease consider supporting us so we can make this service available to more users.\n\nYou can support via the Patreon link at the bottom of the page.\n\nThank you!",
   transcribing: "Transcribing... {progress}%",
-  statusError: "An error occurred while checking job status",
+  statusError: "The transcription did not succeed. Please send the file again.",
   verifyChecking: "Checking...",
   runpodSettingsSaved: "RunPod settings saved",
   runpodEndpointWait: "A new/updated endpoint is being prepared. Please wait 3 minutes before uploading.",
@@ -980,7 +988,7 @@ const en = {
   errorNoFileSelected: "No file selected. Please choose a file to upload.",
   errorEmptyFilename: "The filename is empty. Please choose a valid file.",
   errorFileTooLarge: "File too large. The maximum allowed size is {size}.",
-  errorUploadFailed: "File upload failed: {details}",
+  errorUploadFailed: "File upload failed. Please try again.",
   errorUnsupportedFileType: "File type {type} is not supported. Please upload a valid audio or video file.",
   errorTranscodingFailed: "File conversion failed. The file type may not be supported or the file may be corrupted. Please try with a different file.",
   errorCannotReadDuration: "Cannot read file duration. Please ensure the file is valid and try again.",
@@ -1104,8 +1112,12 @@ const en = {
   driveFullKeptHere: "Your Google Drive is full, so the text was saved on this device instead. Free up space to save to My files.",
   savedWithoutAudio: "Your Google Drive is full, so the transcript was saved without the recording.",
   errorMediaLost: "The file was lost before its turn came. Please send it again.",
+  errorTranscriptionFailed: "The transcription service could not process this file. Please send it again.",
+  errorTranscriptionTimeout: "Transcription took too long and was stopped. Please send the file again.",
+  errorTranscriptSaveFailed: "The transcript was ready but could not be saved to your Google Drive. Please send the file again.",
+  errorRunpodEndpointNotFound: "No endpoint was found in your RunPod account. Check your RunPod key in Settings.",
   errorLanguageRequiresPrivateKey: "This language is only available for use with a private RunPod key.",
-  errorEndpointCheckFailed: "Error checking endpoint: {details}",
+  errorEndpointCheckFailed: "The endpoint in your RunPod account could not be prepared. Please try again in a few minutes.",
   errorEndpointCreated: "A new endpoint was created for your key. Please wait 3 minutes before uploading files.",
   errorEndpointUpdated: "Your endpoint has been updated. Please wait 3 minutes before uploading files.",
   errorMissingSaveAudio: "Missing save_audio parameter",
@@ -1194,12 +1206,13 @@ export function tr(key, vars) {
   return String(value).replace(/\{(.*?)\}/g, (_, name) => (vars && name in vars ? vars[name] : `{${name}}`));
 }
 
-// The words for a server's refusal ({error, i18n_key, i18n_vars, details}).
+// The words for a server's refusal ({error, i18n_key, i18n_vars}): only words of our
+// own, never a raw error string from the server, nor a key we have no words for.
 export function serverError(data, fallback = "errorInternalServer") {
   if (!data) return tr(fallback);
   const key = data.i18n_key || (typeof data.error === "string" && data.error.startsWith("error") ? data.error : null);
-  if (!key) return typeof data.error === "string" ? data.error : tr(fallback);
-  return tr(key, { ...(data.i18n_vars || {}), details: data.details ?? "" });
+  if (!key || !(key in RESOURCES.he)) return tr(fallback);
+  return tr(key, data.i18n_vars || {});
 }
 
 // Words the app's own screens for transcribing add (web/transcription/view.js).

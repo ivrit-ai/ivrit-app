@@ -578,7 +578,7 @@ function entryCard(entry, index) {
     note = eta(entry.eta_seconds);
   } else if (failed) {
     tag = el("span", { class: "tag danger", text: tr("statusFailed") });
-    note = [entry.failure_reason ? tr(entry.failure_reason) : tr("statusError"), entry.quota_refunded ? tr("quotaRefunded") : null].filter(Boolean).join(" · ");
+    note = [serverError({ i18n_key: entry.failure_reason }, "statusError"), entry.quota_refunded ? tr("quotaRefunded") : null].filter(Boolean).join(" · ");
   } else if (ready && entry.engine) {
     // Made on the user's device: no speakers, but with the Turbo model.
     tag = el("span", { class: "tag", text: tr(entry.engine.startsWith("whisper-turbo") ? "madeOnDeviceTurbo" : "madeOnDevice") });
