@@ -8,8 +8,9 @@ add_library(ivritnative STATIC
     speakers/features.c
     speakers/cluster.c
     speakers/ecapa.cpp
-    gpubench/gpubench.cpp)
-target_include_directories(ivritnative PUBLIC transcript whisperwords stablets speakers gpubench)
+    gpubench/gpubench.cpp
+    recording/recording.cpp)
+target_include_directories(ivritnative PUBLIC transcript whisperwords stablets speakers gpubench recording)
 # zlib: faster-whisper's compression ratio, which decides its fallback (the system's).
 find_package(ZLIB REQUIRED)
 target_link_libraries(ivritnative PUBLIC whisper ggml ZLIB::ZLIB)

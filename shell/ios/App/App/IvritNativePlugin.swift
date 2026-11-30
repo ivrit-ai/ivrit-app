@@ -33,6 +33,7 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "openAppSettings", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readShared", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "benchmark", returnType: CAPPluginReturnPromise),
     ]
 
     private static weak var current: IvritNativePlugin?
@@ -286,6 +287,7 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
         modelDir.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(name).path) } ?? false
     }
     private static let features = ["saveFiles", "appSettings", "readShared"] + (modelBundled ? ["bundledModel"] : [])
+        + (Turbo.supported ? ["benchmark"] : [])
     private let modelReads = DispatchQueue(label: "ai.ivrit.readModel")
 
     /// A piece of the bundled model (base64), for the page's own transcription,
@@ -398,5 +400,21 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
             presenter.present(sheet, animated: true)
             call.resolve(["saved": "shared"])
         }
+    }
+
+    // MARK: the Turbo model
+
+    /// The on-device benchmark (the Lab page): {key}, then "benchmark" events with
+    /// that key. Options for trying the model's settings (the page passes none):
+    /// processor ("gpu" | "cpu"), decoderCpu, beams.
+    @objc func benchmark(_ call: CAPPluginCall) {
+        guard Turbo.supported else { return call.reject("unsupported", "unsupported") }
+        var options = TurboRun.Options()
+        if call.getString("processor") == "cpu" { options.gpu = false }
+        if let decoderCpu = call.getBool("decoderCpu") { options.decoderCpu = decoderCpu }
+        if let beams = call.getInt("beams"), beams >= 1, beams <= 8 { options.beams = beams }
+        if !options.gpu, call.getInt("beams") == nil { options.beams = 1 }  // greedy on the CPU, as on Android
+        if let threads = call.getInt("threads"), threads >= 1, threads <= 8 { options.threads = threads }
+        call.resolve(["key": TurboBenchmark.start(options: options)])
     }
 }

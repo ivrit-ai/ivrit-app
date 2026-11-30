@@ -10,6 +10,8 @@ on:
     paths:
       - "shell/**"
       - "scripts/build-ios.sh"
+      - "scripts/build-ios-turbo.sh"
+      - "scripts/fetch-whisper.sh"
       - "scripts/fetch-model.sh"
       - "scripts/check-native-api.mjs"
       - ".github/workflows/ios.yml"

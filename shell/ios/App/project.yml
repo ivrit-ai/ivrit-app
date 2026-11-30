@@ -76,6 +76,9 @@ targets:
         product: CapApp-SPM
       - package: GoogleSignIn
         product: GoogleSignIn
+      # The Turbo model (scripts/build-ios-turbo.sh): a static library, not embedded.
+      - framework: Turbo/IvritTurbo.xcframework
+        embed: false
       - target: NotificationService
       - target: ShareExtension
   NotificationService:

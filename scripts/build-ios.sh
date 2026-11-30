@@ -15,7 +15,7 @@
 # ASC_KEY_ID; ASC_ISSUER_ID), and uploads with that key. IVRIT_TEAM_ID is the
 # Apple Developer team. adhoc signs the same way with Ad Hoc profiles
 # (IOS_DEVICE_UDID registers a phone first) and uploads nothing.
-# Needs Xcode, Node 22 and xcodegen (brew install xcodegen).
+# Needs Xcode, CMake, Node 22 and xcodegen (brew install xcodegen).
 set -eu
 cd "$(dirname "$0")/.."
 mode=${1:?simulator, testflight or adhoc}
@@ -26,6 +26,8 @@ out=$(pwd)/build/ios
 project=shell/ios/App/App.xcodeproj
 
 scripts/fetch-model.sh
+# The Turbo model's library (whisper.cpp on Metal, shell/native).
+scripts/build-ios-turbo.sh
 (cd shell && npm ci --no-audit --no-fund)
 # Generated twice: Capacitor's sync needs a project, and the project needs the
 # files the sync writes (the web assets, capacitor.config.json).
