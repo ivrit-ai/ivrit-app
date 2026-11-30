@@ -8,10 +8,16 @@ registered device or an Admin key's cloud certificate.
         certificate for it, written as a .p12 (password in OUT.p12.password).
         Both go to CI's secrets; the private key is never printed.
 
-    ios-signing.py profiles
+    ios-signing.py profiles [adhoc]
         In CI: the app's and its extensions' identifiers (made if missing), and
         fresh App Store provisioning profiles for them with that certificate,
-        installed for Xcode. Prints the build settings that pick them.
+        installed for Xcode. Prints the build settings that pick them. With
+        adhoc, Ad Hoc profiles instead, for the phones registered at Apple: a
+        build installed on them straight, not through TestFlight. IOS_DEVICE_UDID
+        (and IOS_DEVICE_NAME) registers one more phone first.
+
+    ios-signing.py device UDID [NAME]
+        Registers a phone, for the next adhoc profiles.
 
 Needs ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID; profiles also IOS_CERT_ID (the
 certificate's id, which `certificate` prints). Needs pyjwt and cryptography.
@@ -124,24 +130,45 @@ def bundle_id(identifier: str, capabilities: list[str]) -> str:
     return bid
 
 
-def profiles() -> None:
+def device(udid: str, name: str) -> None:
+    found = call("GET", f"/devices?filter[udid]={urllib.parse.quote(udid)}&limit=1")["data"]
+    if found:
+        print(f"phone {udid} is registered ({found[0]['attributes']['name']}, {found[0]['attributes']['status']})")
+        return
+    call("POST", "/devices", {"data": {"type": "devices", "attributes": {"name": name, "udid": udid, "platform": "IOS"}}})
+    print(f"registered phone {udid} ({name})")
+
+
+def profiles(adhoc: bool = False) -> None:
     cert_id = os.environ["IOS_CERT_ID"]
+    devices = []
+    if adhoc:
+        if os.environ.get("IOS_DEVICE_UDID"):
+            device(os.environ["IOS_DEVICE_UDID"], os.environ.get("IOS_DEVICE_NAME") or "ivritai test phone")
+        devices = [{"type": "devices", "id": d["id"]} for d in
+                   call("GET", "/devices?filter[platform]=IOS&filter[status]=ENABLED&limit=200")["data"]]
+        if not devices:
+            sys.exit("no phones registered: IOS_DEVICE_UDID registers one")
+        print(f"{len(devices)} phones in the Ad Hoc profiles")
     installed = Path.home() / "Library/MobileDevice/Provisioning Profiles"
     installed.mkdir(parents=True, exist_ok=True)
     settings = []
     for target, (identifier, capabilities) in TARGETS.items():
         bid = bundle_id(identifier, capabilities)
         # Apple's names take no punctuation.
-        name = "ivritai CI " + identifier.replace(".", " ")
+        name = "ivritai CI " + ("adhoc " if adhoc else "") + identifier.replace(".", " ")
         # Made fresh each time, so it always has the identifier's current capabilities.
         for old in call("GET", f"/profiles?filter[name]={urllib.parse.quote(name)}&limit=20")["data"]:
             call("DELETE", f"/profiles/{old['id']}")
+        relationships = {
+            "bundleId": {"data": {"type": "bundleIds", "id": bid}},
+            "certificates": {"data": [{"type": "certificates", "id": cert_id}]},
+        }
+        if adhoc:
+            relationships["devices"] = {"data": devices}
         made = call("POST", "/profiles", {"data": {"type": "profiles",
-            "attributes": {"name": name, "profileType": "IOS_APP_STORE"},
-            "relationships": {
-                "bundleId": {"data": {"type": "bundleIds", "id": bid}},
-                "certificates": {"data": [{"type": "certificates", "id": cert_id}]},
-            }}})["data"]
+            "attributes": {"name": name, "profileType": "IOS_APP_ADHOC" if adhoc else "IOS_APP_STORE"},
+            "relationships": relationships}})["data"]
         content = base64.b64decode(made["attributes"]["profileContent"])
         (installed / f"{made['attributes']['uuid']}.mobileprovision").write_bytes(content)
         # The App Group must be assigned to the identifier on developer.apple.com
@@ -156,7 +183,9 @@ def profiles() -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["certificate"] and len(sys.argv) == 3:
         certificate(sys.argv[2])
-    elif sys.argv[1:] == ["profiles"]:
-        profiles()
+    elif sys.argv[1:] in (["profiles"], ["profiles", "adhoc"]):
+        profiles(adhoc=len(sys.argv) == 3)
+    elif sys.argv[1:2] == ["device"] and len(sys.argv) in (3, 4):
+        device(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else "ivritai test phone")
     else:
         sys.exit(__doc__)
