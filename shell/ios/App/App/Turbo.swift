@@ -57,7 +57,7 @@ enum Turbo {
     static var machine: String {
         var info = utsname()
         uname(&info)
-        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return withUnsafeBytes(of: &info.machine) { raw in String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self) }
     }
 
     static var appVersion: String {
@@ -138,7 +138,7 @@ struct TurboFile {
 
     /// Downloads it unless ready: into .part, resumed where it stopped, checked, then
     /// its manifest written. progress: the share done.
-    func fetch(_ progress: (Double) -> Void) throws {
+    func fetch(_ progress: @escaping (Double) -> Void) throws {
         if ready { return }
         let part = Turbo.dir.appendingPathComponent(name + ".part")
         var have = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.int64Value ?? 0
