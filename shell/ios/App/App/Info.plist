@@ -47,6 +47,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>ai.ivrit.jobs</string>
+		<string>ai.ivrit.turbo.*</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

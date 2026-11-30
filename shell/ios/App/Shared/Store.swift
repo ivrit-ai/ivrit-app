@@ -100,6 +100,31 @@ enum Store {
 
     static var locale: String { defaults.string(forKey: "locale") ?? "he" }
 
+    /// The site and the app's session, for the phone's own transcripts, which it saves
+    /// to My files itself (Turbo): the app's alone, not its extensions'.
+    static let defaultSite = "https://app.ivrit.ai"
+
+    static func configureSite(_ site: String?, appToken: String?) {
+        if let site, site.hasPrefix("https://") { UserDefaults.standard.set(site, forKey: "site") }
+        if let appToken { UserDefaults.standard.set(appToken, forKey: "appToken") }
+    }
+
+    static var site: String { UserDefaults.standard.string(forKey: "site") ?? defaultSite }
+    static var appToken: String { UserDefaults.standard.string(forKey: "appToken") ?? "" }
+
+    /// The Turbo model's settings (onDeviceModel): where it runs ("auto", "cpu", "gpu";
+    /// automatic is the GPU on the screen, the CPU behind it) and how it decodes
+    /// ("accurate": beam search on the GPU; "fast": greedy).
+    static var turboProcessor: String {
+        get { UserDefaults.standard.string(forKey: "turboProcessor") ?? "auto" }
+        set { UserDefaults.standard.set(newValue, forKey: "turboProcessor") }
+    }
+
+    static var turboDecoding: String {
+        get { UserDefaults.standard.string(forKey: "turboDecoding") ?? "accurate" }
+        set { UserDefaults.standard.set(newValue, forKey: "turboDecoding") }
+    }
+
     static var communicator: String { defaults.string(forKey: "communicator") ?? defaultCommunicator }
 
     /// A source's name in the app's language, as the web app shows it.

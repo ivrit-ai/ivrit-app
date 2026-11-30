@@ -34,12 +34,18 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "readShared", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readModel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "benchmark", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "onDeviceModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "transcribeStaged", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "transcribeShared", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "localTranscriptions", returnType: CAPPluginReturnPromise),
     ]
 
     private static weak var current: IvritNativePlugin?
 
     override public func load() {
         Self.current = self
+        DispatchQueue.main.async { Turbo.watchApp() }
+        Wifi.start()
         // Files shared while the app runs (the share extension's Darwin
         // notification), and those shared while it was closed (on becoming active).
         CFNotificationCenterAddObserver(
@@ -147,6 +153,7 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// What notifications need while the app is closed: the language, Communicator's address and the sources' names.
     @objc func configure(_ call: CAPPluginCall) {
         Store.configure(locale: call.getString("locale"), communicator: call.getString("communicator"), sources: call.getArray("sources"))
+        Store.configureSite(call.getString("site"), appToken: call.getString("appToken"))
         call.resolve()
     }
 
@@ -287,7 +294,7 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
         modelDir.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(name).path) } ?? false
     }
     private static let features = ["saveFiles", "appSettings", "readShared"] + (modelBundled ? ["bundledModel"] : [])
-        + (Turbo.supported ? ["benchmark"] : [])
+        + (Turbo.supported ? ["benchmark", "turboModel", "localTranscription"] : [])
     private let modelReads = DispatchQueue(label: "ai.ivrit.readModel")
 
     /// A piece of the bundled model (base64), for the page's own transcription,
@@ -415,6 +422,61 @@ public class IvritNativePlugin: CAPPlugin, CAPBridgedPlugin {
         if let beams = call.getInt("beams"), beams >= 1, beams <= 8 { options.beams = beams }
         if !options.gpu, call.getInt("beams") == nil { options.beams = 1 }  // greedy on the CPU, as on Android
         if let threads = call.getInt("threads"), threads >= 1, threads <= 8 { options.threads = threads }
+        options.followScreen = false  // it keeps the screen on
         call.resolve(["key": TurboBenchmark.start(options: options)])
+    }
+
+    /// The model recordings are transcribed with, and its settings: {model, ready, off,
+    /// processor, decoding}; given processor ("auto" | "cpu" | "gpu") or decoding
+    /// ("accurate" | "fast"), chooses it. A model (older pages send one) changes nothing.
+    @objc func onDeviceModel(_ call: CAPPluginCall) {
+        guard Turbo.supported else { return call.reject("this phone cannot run the Turbo model", "unsupported") }
+        let processor = call.getString("processor"), decoding = call.getString("decoding")
+        if let processor, !["auto", "cpu", "gpu"].contains(processor) { return call.reject("unknown processor", "bad_request") }
+        if let decoding, !["accurate", "fast"].contains(decoding) { return call.reject("unknown decoding", "bad_request") }
+        if let processor { Store.turboProcessor = processor }
+        if let decoding { Store.turboDecoding = decoding }
+        let ready = ((try? TurboFile.turbo())?.ready ?? false) && TurboFile.speakers.ready
+        call.resolve([
+            "model": Turbo.variant, "ready": ready, "off": NSNull(),
+            "processor": Store.turboProcessor, "decoding": Store.turboDecoding,
+        ])
+    }
+
+    /// A staged file transcribed on the phone, into My files: {key}, then
+    /// "localTranscription" events with that key.
+    @objc func transcribeStaged(_ call: CAPPluginCall) {
+        guard Turbo.supported else { return call.reject("unsupported", "unsupported") }
+        guard let id = call.getString("id"), let staged = Self.staged(id), FileManager.default.fileExists(atPath: staged.path) else {
+            return call.reject("not found", "not_found")
+        }
+        let name = (call.getString("name") ?? "").replacingOccurrences(of: "/", with: "_")
+        let ext = (name as NSString).pathExtension
+        let kept = TurboJobs.dir.appendingPathComponent(ext.isEmpty ? id : "\(id).\(ext)")
+        try? FileManager.default.removeItem(at: kept)
+        guard (try? FileManager.default.moveItem(at: staged, to: kept)) != nil else { return call.reject("could not keep it", "io") }
+        let key = "staged-" + id
+        TurboJobs.add(TurboJob(
+            key: key, name: name.isEmpty ? "recording" : name, folder: call.getString("folder") ?? "",
+            saveAudio: call.getBool("saveAudio") ?? true, origin: call.getString("origin") ?? "upload",
+            file: kept, type: call.getString("type") ?? "", shareId: nil, owned: true))
+        call.resolve(["key": key])
+    }
+
+    /// A shared recording transcribed on the phone, into My files; let go once saved.
+    @objc func transcribeShared(_ call: CAPPluginCall) {
+        guard Turbo.supported else { return call.reject("unsupported", "unsupported") }
+        guard let entry = Shares.find(call.getString("id") ?? "") else { return call.reject("not found", "not_found") }
+        let key = "shared-" + entry.id
+        TurboJobs.add(TurboJob(
+            key: key, name: entry.name.isEmpty ? "recording" : entry.name, folder: call.getString("folder") ?? "",
+            saveAudio: call.getBool("saveAudio") ?? true, origin: call.getString("origin") ?? entry.origin,
+            file: entry.url, type: entry.type, shareId: entry.id, owned: false))
+        call.resolve(["key": key])
+    }
+
+    /// The recordings still on their way, as their last "localTranscription" events.
+    @objc func localTranscriptions(_ call: CAPPluginCall) {
+        call.resolve(["items": TurboJobs.items()])
     }
 }

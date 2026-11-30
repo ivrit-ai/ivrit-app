@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <zlib.h>
+
 #include "speakers.h"
 #include "stablets.h"
 #include "transcript.h"
@@ -179,13 +181,7 @@ const char *rc_error(rc_engine *e) {
     return e ? e->error.c_str() : "no engine";
 }
 
-rc_recording *rc_begin(rc_engine *e, size_t total, float level, const char *language, int beams, int threads,
-                       int decode_threads) {
-    rc_recording *r = new (std::nothrow) rc_recording;
-    if (!r) return nullptr;
-    r->e = e;
-    r->total = total;
-    r->language = language && *language ? language : "he";
+static void decoding(rc_recording *r, rc_engine *e, int beams, int threads, int decode_threads) {
     if (beams < 1) beams = 1;
     r->params = whisper_full_default_params(beams > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
     if (beams > 1) r->params.beam_search.beam_size = beams;
@@ -198,6 +194,16 @@ rc_recording *rc_begin(rc_engine *e, size_t total, float level, const char *lang
     r->params.abort_callback_user_data = e;
     r->params.encoder_begin_callback = on_encoder;
     r->params.encoder_begin_callback_user_data = e;
+}
+
+rc_recording *rc_begin(rc_engine *e, size_t total, float level, const char *language, int beams, int threads,
+                       int decode_threads) {
+    rc_recording *r = new (std::nothrow) rc_recording;
+    if (!r) return nullptr;
+    r->e = e;
+    r->total = total;
+    r->language = language && *language ? language : "he";
+    decoding(r, e, beams, threads, decode_threads);
     if (level > 0) {
         r->state.total = total;
         r->state.level = level;
@@ -283,6 +289,11 @@ int rc_piece(rc_recording *r, const float *pcm, size_t n, double offset, bool la
     return 0;
 }
 
+void rc_rebind(rc_recording *r, rc_engine *e, int beams, int threads, int decode_threads) {
+    r->e = e;
+    decoding(r, e, beams, threads, decode_threads);
+}
+
 char *rc_finish(rc_recording *r, rc_progress progress, void *user) {
     Told t = {progress, user, 0, 0, 0};
     try {
@@ -344,6 +355,29 @@ size_t rc_segments(const rc_recording *r) {
 
 void rc_end(rc_recording *r) {
     delete r;
+}
+
+unsigned char *rc_gzip(const char *data, size_t n, size_t *out) {
+    z_stream z = {};
+    if (deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) return nullptr;
+    const uLong bound = deflateBound(&z, static_cast<uLong>(n));
+    unsigned char *buf = static_cast<unsigned char *>(malloc(bound));
+    if (!buf) {
+        deflateEnd(&z);
+        return nullptr;
+    }
+    z.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(data));
+    z.avail_in = static_cast<uInt>(n);
+    z.next_out = buf;
+    z.avail_out = static_cast<uInt>(bound);
+    const int rc = deflate(&z, Z_FINISH);
+    *out = z.total_out;
+    deflateEnd(&z);
+    if (rc != Z_STREAM_END) {
+        free(buf);
+        return nullptr;
+    }
+    return buf;
 }
 
 }  // extern "C"

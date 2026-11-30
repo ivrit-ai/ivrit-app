@@ -56,12 +56,21 @@ rc_recording *rc_begin(rc_engine *e, size_t total, float level, const char *lang
 // piece starts in *next (seconds); -2 when stopped; -1 when it failed (rc_error).
 int rc_piece(rc_recording *r, const float *pcm, size_t n, double offset, bool last, double *next, rc_progress progress,
              void *user);
+// The recording carried on by another engine from its next piece (the iPhone's:
+// Metal while the app is on the screen, the CPU behind it), with beam search's
+// `beams` and these threads. A piece stopped (-2) left nothing half done: it is
+// handed again, whole, to the new one.
+void rc_rebind(rc_recording *r, rc_engine *e, int beams, int threads, int decode_threads);
 // The speakers clustered and the transcript JSON, malloc'd (the caller frees it);
 // NULL when out of memory.
 char *rc_finish(rc_recording *r, rc_progress progress, void *user);
 // The segments so far.
 size_t rc_segments(const rc_recording *r);
 void rc_end(rc_recording *r);
+
+// gzip of n bytes (the transcript, as the app server takes it), malloc'd, its length
+// in *out; NULL when out of memory.
+unsigned char *rc_gzip(const char *data, size_t n, size_t *out);
 
 #ifdef __cplusplus
 }

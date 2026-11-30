@@ -2,23 +2,59 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import IvritTurbo
+import Metal
 import UIKit
 
 /// ivrit.ai's Turbo model on the iPhone, as on Android (Turbo, LocalTranscribeWorker):
 /// whisper.cpp with the app's patches on Metal, and the transcript as the server
 /// makes it (faster-whisper's loop, stable-ts, the speakers: shell/native, whose
 /// recording.h this calls). The models are downloaded once into Application Support;
-/// a recording is decoded to 16 kHz mono and goes through ten minutes at a time.
+/// a recording is decoded to 16 kHz mono and goes through ten minutes at a time, on
+/// the GPU (Metal) while the app is on the screen and on the CPU behind it (iOS gives
+/// an iPhone's app no GPU in the background).
 enum Turbo {
-    static let site = "https://app.ivrit.ai"
-    /// q8_0 on every iPhone it is offered on (6 GB and more: an iPhone 15 on).
-    static let variant = "q8_0"
+    static var site: String { Store.site }
+    /// q8_0 on iPhones with 6 GB or more, q4_0 on the rest (as Android below 8 GB).
+    static let variant = ProcessInfo.processInfo.physicalMemory >= 5_500_000_000 ? "q8_0" : "q4_0"
     static var engine: String { "whisper-turbo-he-\(variant)" }
-    static let beams = 5  // Turbo.GPU_BEAMS: the server's beam size
+    static let beams = 5  // Turbo.GPU_BEAMS: the server's beam size, on the GPU
+    static let cpuBeams = 1  // greedy on the CPU, as on Android
     static let rate = Double(RC_RATE)
 
-    /// Offered on iPhones with 6 GB or more (whose Metal holds the model).
-    static var supported: Bool { ProcessInfo.processInfo.physicalMemory >= 5_500_000_000 }
+    /// Every iPhone with a Metal GPU: every one the app runs on (iOS 16).
+    static let supported = MTLCreateSystemDefaultDevice() != nil
+
+    /// Whether the app is on the screen, where iOS lets it use the GPU (kept by
+    /// watchApp, from the app's own notices).
+    private static let screenLock = NSLock()
+    private static var _onScreen = true
+    static var onScreen: Bool {
+        screenLock.lock()
+        defer { screenLock.unlock() }
+        return _onScreen
+    }
+
+    private static var watching = false
+
+    /// From the main thread, once: follows the app on and off the screen, and moves
+    /// runs under way to the CPU as it leaves.
+    static func watchApp() {
+        guard !watching else { return }
+        watching = true
+        set(UIApplication.shared.applicationState != .background)
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
+            set(false)
+            TurboRun.offScreen()
+        }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in set(true) }
+    }
+
+    private static func set(_ on: Bool) {
+        screenLock.lock()
+        _onScreen = on
+        screenLock.unlock()
+    }
 
     static var dir: URL {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -344,7 +380,10 @@ enum TurboSound {
 // MARK: a recording
 
 /// One recording through the model: its phases and timings as it goes, the
-/// transcript JSON at the end.
+/// transcript JSON at the end. On the GPU while the app is on the screen (when
+/// options.gpu), on the CPU behind it: leaving the screen stops the piece under way,
+/// which the CPU then does again, whole (nothing of a stopped piece is kept); coming
+/// back, the next piece is the GPU's again.
 final class TurboRun {
     struct Options {
         var gpu = true
@@ -352,6 +391,9 @@ final class TurboRun {
         var beams = Turbo.beams
         var threads = Turbo.threads
         var decodeThreads = 0
+        /// The GPU only on the screen (a recording); false: wherever it is (the benchmark,
+        /// which keeps the screen on).
+        var followScreen = true
     }
 
     /// The stages' seconds (Android's benchmark stages).
@@ -359,25 +401,111 @@ final class TurboRun {
     var segments = 0
     var speakersFound = 0
     var system = ""
+    /// Pieces done on each, and how often it moved between them.
+    var gpuPieces = 0, cpuPieces = 0, moves = 0
     let options: Options
     /// phase, fraction (0-1), seconds left (transcribing).
     let told: (String, Double, Double?) -> Void
+    private let lock = NSLock()
     private var engine: OpaquePointer?
+    private var onGpu = false
+    private var stopped = false
     private var printsFrom: Date?
     private var transcribeFrom = Date()
     private var duration = 0.0
+
+    private static let runsLock = NSLock()
+    private static var runs: [ObjectIdentifier: TurboRun] = [:]
 
     init(options: Options = Options(), told: @escaping (String, Double, Double?) -> Void) {
         self.options = options
         self.told = told
     }
 
+    /// Stops it for good (the user's, or iOS's).
     func stop() {
+        lock.lock()
+        stopped = true
         if let engine { rc_stop(engine) }
+        lock.unlock()
+    }
+
+    /// The app left the screen: a run on the GPU stops its piece, for the CPU to take.
+    static func offScreen() {
+        runsLock.lock()
+        let all = Array(runs.values)
+        runsLock.unlock()
+        for run in all where run.options.followScreen {
+            run.lock.lock()
+            if run.onGpu, let engine = run.engine { rc_stop(engine) }
+            run.lock.unlock()
+        }
+    }
+
+    private var wantGpu: Bool { options.gpu && (!options.followScreen || Turbo.onScreen) }
+
+    /// The engine for the next piece, loaded (the other let go first: one model's
+    /// memory at a time); the recording moved to it.
+    private func engineFor(gpu: Bool, model: URL, speakers: URL?, recording: OpaquePointer?) throws -> OpaquePointer {
+        lock.lock()
+        if let engine, onGpu == gpu {
+            lock.unlock()
+            return engine
+        }
+        let old = engine
+        engine = nil
+        lock.unlock()
+        if let old {
+            rc_timings(old)
+            rc_free(old)
+            moves += 1
+        }
+        let loading = Date()
+        var error = [CChar](repeating: 0, count: 512)
+        var loaded = rc_load(model.path, gpu, gpu && options.decoderCpu, &error, error.count)
+        var usedGpu = gpu
+        if loaded == nil && gpu {  // Metal would not take it: the CPU
+            NSLog("Turbo: GPU load failed (%@), on the CPU", String(cString: error))
+            loaded = rc_load(model.path, false, false, &error, error.count)
+            usedGpu = false
+        }
+        guard let loaded else { throw TurboError.load(String(cString: error)) }
+        if let speakers, !rc_load_speakers(loaded, speakers.path, Int32(Turbo.threads)) {
+            NSLog("Turbo: %@", String(cString: rc_error(loaded)))
+        }
+        if system.isEmpty { system = String(cString: rc_system()) }
+        stages["load"]! += Date().timeIntervalSince(loading)
+        if let recording {
+            rc_rebind(recording, loaded, Int32(usedGpu ? options.beams : Turbo.cpuBeams), Int32(options.threads),
+                      Int32(options.decodeThreads))
+        }
+        lock.lock()
+        engine = loaded
+        onGpu = usedGpu
+        let stop = stopped
+        lock.unlock()
+        if stop { rc_stop(loaded) }
+        return loaded
     }
 
     /// The transcript JSON of the file at `url`, with the models at these paths.
     func transcribe(_ url: URL, model: URL, speakers: URL?) throws -> String {
+        Self.runsLock.lock()
+        Self.runs[ObjectIdentifier(self)] = self
+        Self.runsLock.unlock()
+        defer {
+            Self.runsLock.lock()
+            Self.runs[ObjectIdentifier(self)] = nil
+            Self.runsLock.unlock()
+            lock.lock()
+            let last = engine
+            engine = nil
+            lock.unlock()
+            if let last {
+                rc_timings(last)
+                rc_free(last)
+            }
+        }
         duration = TurboSound.duration(url)
         guard duration > 0 else { throw TurboError.noAudio }
 
@@ -394,7 +522,7 @@ final class TurboRun {
                     read += block.count
                     block.withUnsafeBufferPointer { _ = st_level_add(measure, $0.baseAddress, $0.count) }
                     told("preparing", min(1, Double(read) / Double(max(1, total))), nil)
-                    return true
+                    return !stopped
                 }
                 var samples = 0
                 var loud: Float = 0
@@ -403,28 +531,16 @@ final class TurboRun {
                     level = loud
                 }
             }
+            if stopped { throw TurboError.stopped }
             stages["prepare"] = Date().timeIntervalSince(started)
         }
 
-        let loading = Date()
-        var error = [CChar](repeating: 0, count: 512)
-        guard let engine = rc_load(model.path, options.gpu, options.decoderCpu, &error, error.count) else {
-            throw TurboError.load(String(cString: error))
+        let first = try engineFor(gpu: wantGpu, model: model, speakers: speakers, recording: nil)
+        let firstLoad = stages["load"]!
+        guard let recording = rc_begin(first, total, level, "he", Int32(onGpu ? options.beams : Turbo.cpuBeams),
+                                       Int32(options.threads), Int32(options.decodeThreads)) else {
+            throw TurboError.failed("out of memory")
         }
-        self.engine = engine
-        defer {
-            rc_timings(engine)
-            rc_free(engine)
-            self.engine = nil
-        }
-        system = String(cString: rc_system())
-        if let speakers, !rc_load_speakers(engine, speakers.path, Int32(Turbo.threads)) {
-            NSLog("Turbo: %@", String(cString: rc_error(engine)))
-        }
-        stages["load"] = Date().timeIntervalSince(loading)
-
-        guard let recording = rc_begin(engine, total, level, "he", Int32(options.beams), Int32(options.threads),
-                                       Int32(options.decodeThreads)) else { throw TurboError.failed("out of memory") }
         defer { rc_end(recording) }
         transcribeFrom = Date()
         told("transcribing", 0, nil)
@@ -436,19 +552,28 @@ final class TurboRun {
         var printsTime = 0.0
 
         func piece(last: Bool) throws {
-            var next = 0.0
-            printsFrom = nil
-            let rc = buffer.withUnsafeBufferPointer {
-                rc_piece(recording, $0.baseAddress, $0.count, start, last, &next, turboTold, me)
+            while true {
+                let engine = try engineFor(gpu: wantGpu, model: model, speakers: speakers, recording: recording)
+                let gpu = onGpu
+                var next = 0.0
+                printsFrom = nil
+                let rc = buffer.withUnsafeBufferPointer {
+                    rc_piece(recording, $0.baseAddress, $0.count, start, last, &next, turboTold, me)
+                }
+                if let from = printsFrom { printsTime += Date().timeIntervalSince(from) }
+                if stopped { throw TurboError.stopped }
+                // Stopped or failed on the GPU as the app left the screen: the CPU, again.
+                if rc != 0 && gpu && !wantGpu { continue }
+                if rc == -2 { throw TurboError.stopped }
+                if rc != 0 { throw TurboError.failed(String(cString: rc_error(engine))) }
+                if gpu { gpuPieces += 1 } else { cpuPieces += 1 }
+                if last { return }
+                var drop = Int((max(next, start) - start) * Turbo.rate + 0.5)
+                if drop <= 0 { drop = buffer.count }  // always forward
+                buffer.removeFirst(min(drop, buffer.count))
+                start += Double(drop) / Turbo.rate
+                return
             }
-            if let from = printsFrom { printsTime += Date().timeIntervalSince(from) }
-            if rc == -2 { throw TurboError.stopped }
-            if rc != 0 { throw TurboError.failed(String(cString: rc_error(engine))) }
-            if last { return }
-            var drop = Int((max(next, start) - start) * Turbo.rate + 0.5)
-            if drop <= 0 { drop = buffer.count }  // always forward
-            buffer.removeFirst(min(drop, buffer.count))
-            start += Double(drop) / Turbo.rate
         }
 
         try TurboSound.read(url) { block in
@@ -458,7 +583,7 @@ final class TurboRun {
         }
         try piece(last: true)
         stages["prints"] = printsTime
-        stages["transcribe"] = Date().timeIntervalSince(transcribeFrom) - printsTime
+        stages["transcribe"] = Date().timeIntervalSince(transcribeFrom) - printsTime - (stages["load"]! - firstLoad)
 
         let clustering = Date()
         guard let json = rc_finish(recording, turboTold, me) else { throw TurboError.failed("out of memory") }

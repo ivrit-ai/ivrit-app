@@ -188,10 +188,11 @@
     },
     "onDeviceModel": {
       "platforms": [
-        "android"
+        "android",
+        "ios"
       ],
       "feature": "turboModel",
-      "note": "The model the phone transcribes recordings with, in the background (shared, watched, handed over): ivrit.ai's Turbo model (whisper.cpp; scripts/turbo_model.py's quantizations), on the phones it is offered on (arm64 with dot products, Android 9, 4 GB: Turbo.supported; elsewhere, where it proved too slow or kept failing, and live, the zipformer), and where that runs: the GPU (OpenCL on Snapdragon, else WebGPU with the app's programs) once it has passed a check on the phone (TurboGpu), or the CPU. The Turbo model downloads the first time it transcribes. Builds up to 259 also offered \"zipformer\" (and had it by default).",
+      "note": "The model the phone transcribes recordings with, in the background (shared, watched, handed over): ivrit.ai's Turbo model (whisper.cpp; scripts/turbo_model.py's quantizations), on the phones it is offered on (arm64 with dot products, Android 9, 4 GB: Turbo.supported; elsewhere, where it proved too slow or kept failing, and live, the zipformer), and where that runs: the GPU (OpenCL on Snapdragon, else WebGPU with the app's programs) once it has passed a check on the phone (TurboGpu), or the CPU. On an iPhone (every one with Metal): q8_0 from 6 GB, q4_0 below, on Metal while the app is on the screen and the CPU behind it (iOS gives no GPU in the background), going on after the app leaves the screen on iOS 26 (a continued processing task). The Turbo model downloads the first time it transcribes. Builds up to 259 also offered \"zipformer\" (and had it by default).",
       "options": {
         "model": "string, optional: ignored (the size goes by the phone's memory; earlier pages send \"q8_0\")",
         "processor": "string, optional: \"auto\" (the GPU when it passed its check and is faster) | \"cpu\" | \"gpu\" (whenever it gives the right words), to choose it",
@@ -275,7 +276,8 @@
     },
     "transcribeShared": {
       "platforms": [
-        "android"
+        "android",
+        "ios"
       ],
       "feature": "localTranscription",
       "note": "A shared recording transcribed on the phone, in the background (LocalTranscribeWorker), into My files.",
@@ -331,7 +333,8 @@
     },
     "transcribeStaged": {
       "platforms": [
-        "android"
+        "android",
+        "ios"
       ],
       "feature": "localTranscription",
       "options": {
@@ -348,7 +351,8 @@
     },
     "localTranscriptions": {
       "platforms": [
-        "android"
+        "android",
+        "ios"
       ],
       "feature": "localTranscription",
       "options": {},
@@ -428,7 +432,8 @@
     },
     "localTranscription": {
       "platforms": [
-        "android"
+        "android",
+        "ios"
       ],
       "feature": "localTranscription",
       "about": "{key, name, folder, phase: \"queued\" | \"wifi\" | \"charging\" | \"model\" | \"downloading\" | \"checking\" | \"preparing\" | \"speakers\" | \"transcribing\" | \"saving\" | \"done\" | \"failed\", fraction (0-1), secondsLeft?, resultsId? (done), error? (failed)}"
