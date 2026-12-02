@@ -332,7 +332,7 @@
  
 --- a/ggml/src/ggml-webgpu/ggml-webgpu-shader-lib.hpp
 +++ b/ggml/src/ggml-webgpu/ggml-webgpu-shader-lib.hpp
-@@ -2324,6 +2324,142 @@
+@@ -2324,6 +2324,148 @@
          return mul_mat_fast_pipelines[key];
      }
  
@@ -369,6 +369,8 @@
 +    // only): 8-20% faster on a Pixel 8a's Mali, as accurate against the CPU, but its greedy
 +    // benchmark then re-decoded far more (hot, too): off until that is understood.
 +    static inline bool mobile_half = false;
++    // Apple Metal loses concurrent writes to separate lanes of a shared vec4.
++    static inline bool mobile_safe_shared = false;
 +
 +    // GGML_WEBGPU_MOBILE_INT8, GGML_WEBGPU_MOBILE_UNROLLED and GGML_WEBGPU_MOBILE_HALF ("1" or
 +    // "0"): the choice made otherwise, for timing them on a GPU (GGML_WEBGPU_MOBILE_COLUMNS:
@@ -384,6 +386,7 @@
 +        mobile_attention_unrolled = chosen("GGML_WEBGPU_MOBILE_UNROLLED", intel || mali);
 +        mobile_dot                = chosen("GGML_WEBGPU_MOBILE_INT8", intel);
 +        mobile_half               = chosen("GGML_WEBGPU_MOBILE_HALF", false);
++        mobile_safe_shared        = vendor == "apple";
 +    }
 +
 +    webgpu_pipeline get_mul_mat_mobile_pipeline(ggml_type src0_type) {
@@ -405,6 +408,9 @@
 +            defines.push_back("TM4");
 +        } else if (mul_mat_mobile_columns() == 4 && mobile_half) {
 +            defines.push_back("HALF");
++        }
++        if (mobile_safe_shared) {
++            defines.push_back("SAFE_SHARED");
 +        }
 +        auto processed = preprocessor.preprocess(wgsl_mul_mat_mobile, defines);
 +        webgpu_pipeline pipeline = ggml_webgpu_create_pipeline(
@@ -1097,7 +1103,7 @@
 +}
 --- a/ggml/src/ggml-webgpu/wgsl-shaders/mul_mat_mobile.wgsl
 +++ b/ggml/src/ggml-webgpu/wgsl-shaders/mul_mat_mobile.wgsl
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,350 @@
 +enable f16;
 +
 +// q8_0 (or q4_0, SRC0_Q4_0; or f16, SRC0_F16) x f32 matrix multiply for phone GPUs, without subgroups:
@@ -1191,7 +1197,32 @@
 +}
 +#endif
 +
-+// Row m's block kb (32 weights, scaled) into the tile at its place `local` along M.
++#ifdef SAFE_SHARED
++// A single thread owns each shared vec4; four independent component writes
++// race on Apple Metal (the other lanes are lost).
++fn row_weights(base: u32, m: u32, kb: u32, w: u32) -> vec4<f16> {
++    if (m < params.m) {
++        let b = (base + m * params.stride_01 + kb) * BLOCK_BYTES;
++        let d = unpack2x16float(load_u32_src0(b) & 0xFFFFu).x;
++        return vec4<f16>(block_weights(b, w) * d);
++    }
++    return vec4<f16>(0.0h);
++}
++
++fn load_rows(base: u32, m: u32, q: u32, kb: u32) {
++    for (var w = 0u; w < 8u; w++) {
++        let a = row_weights(base, m, kb, w);
++        let b = row_weights(base, m + 1u, kb, w);
++        let c = row_weights(base, m + 2u, kb, w);
++        let d = row_weights(base, m + 3u, kb, w);
++        sa[(4u * w) * BM4 + q] = vec4<f16>(a.x, b.x, c.x, d.x);
++        sa[(4u * w + 1u) * BM4 + q] = vec4<f16>(a.y, b.y, c.y, d.y);
++        sa[(4u * w + 2u) * BM4 + q] = vec4<f16>(a.z, b.z, c.z, d.z);
++        sa[(4u * w + 3u) * BM4 + q] = vec4<f16>(a.w, b.w, c.w, d.w);
++    }
++}
++#else
++// Other GPUs have the old coalesced row loads, one thread per row.
 +fn load_row(base: u32, m: u32, local: u32, kb: u32) {
 +    let q = local / 4u;
 +    let c = local % 4u;
@@ -1211,6 +1242,20 @@
 +        }
 +    }
 +}
++#endif
++#else
++#ifdef SAFE_SHARED
++fn load_rows(base: u32, m: u32, q: u32, kb: u32) {
++    for (var k = 0u; k < BK; k++) {
++        let inside = kb * BK + k < params.k;
++        let at = base + m * params.stride_01 + kb * BK + k;
++        sa[k * BM4 + q] = vec4<f16>(
++            select(0.0h, src0[min(at, arrayLength(&src0) - 1u)], inside && m < params.m),
++            select(0.0h, src0[min(at + params.stride_01, arrayLength(&src0) - 1u)], inside && m + 1u < params.m),
++            select(0.0h, src0[min(at + 2u * params.stride_01, arrayLength(&src0) - 1u)], inside && m + 2u < params.m),
++            select(0.0h, src0[min(at + 3u * params.stride_01, arrayLength(&src0) - 1u)], inside && m + 3u < params.m));
++    }
++}
 +#else
 +fn load_row(base: u32, m: u32, local: u32, kb: u32) {
 +    let q = local / 4u;
@@ -1221,6 +1266,7 @@
 +        sa[k * BM4 + q][c] = select(0.0h, src0[min(at + k, arrayLength(&src0) - 1u)], inside);
 +    }
 +}
++#endif
 +#endif
 +
 +fn f32_at(at: u32, inside: bool) -> f32 {
@@ -1312,10 +1358,14 @@
 +
 +    for (var k_outer = 0u; k_outer < params.k; k_outer += BK) {
 +        let kb = k_outer / BK;
++#ifdef SAFE_SHARED
++        if (t < BM4) { load_rows(src0_base, offset_m + 4u * t, t, kb); }
++#else
 +#ifdef TM4
 +        if (t < BM) { load_row(src0_base, offset_m + t, t, kb); }
 +#else
 +        load_row(src0_base, offset_m + t, t, kb);
++#endif
 +#endif
 +        // BN / 4 groups of four columns at BK k: two runs of 32 threads take turns.
 +        for (var group = t / BK; group < BN4; group += 2u) {
