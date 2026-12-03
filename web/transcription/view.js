@@ -11,12 +11,17 @@
 // Without Drive, My files is kept on the device (api.useDevice, device.js): the same
 // list, made on the device only (local/), with a note saying so. Once Drive is
 // connected, what was kept here is offered to be moved there (moveToDrive).
+//
+// Files shared with ivrit.ai (shared.js) open here too, by their link (#s/<code>);
+// uploaders share files from the upload sheet and find them in "Shared by me", and
+// admins have their page (#admin, admin.js).
 
 import * as api from "./api.js";
 import * as device from "./device.js";
 import * as folderCopy from "./folder.js";
 import * as reader from "./reader.js";
 import * as recorder from "./recorder.js";
+import * as shared from "./shared.js";
 import { bundled } from "./local/bundle.js";
 import * as local from "./local/local.js";
 import * as turbo from "./local/turbo.js";
@@ -52,6 +57,7 @@ export async function mount(container, hostApi, bootData) {
   api.whenSignedOut(() => host.signedOut());
   reader.init(host, { refresh: () => refresh(), back: (from) => showList(from) });
   recorder.init(host, { take: (file) => chooseFiles([file]) });
+  shared.init(host);
   root = host.el("div", { class: "tr" });
   container.replaceChildren(root);
   renderShell();
@@ -222,6 +228,7 @@ function renderShell() {
         el("h2", { class: "title", text: tr("viewTitle") }),
         el("p", { id: "tr-quota", class: "lede tr-quota" }),
       ]),
+      el("span", { id: "tr-shared-buttons", class: "row" }),
       el("button", { class: "icon-btn", type: "button", "aria-label": tr("searchFiles"), title: tr("searchFiles"), onclick: () => host.openSearch() }, [icon("search")]),
       el("button", { class: "icon-btn", type: "button", "aria-label": tr("settings"), title: tr("settings"), onclick: () => host.openSettings() }, [icon("settings")]),
     ]),
@@ -238,6 +245,7 @@ function renderShell() {
   ]);
   const screen = el("section", { id: "tr-screen", class: "tr-screen", hidden: true });
   root.replaceChildren(list, screen);
+  drawSharedButtons();
   // Files dropped anywhere on the list.
   list.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -249,6 +257,19 @@ function renderShell() {
     list.classList.remove("dropping");
     chooseFiles(await droppedFiles(e.dataTransfer));
   });
+}
+
+// For uploaders, "Shared by me"; for admins, their page. Nothing for anyone else, and
+// nothing at all on a server without shared files.
+async function drawSharedButtons() {
+  const { el, icon } = host;
+  const me = await shared.whoami();
+  const box = $("tr-shared-buttons");
+  if (!me || !box) return;
+  box.replaceChildren(
+    me.uploader ? el("button", { class: "icon-btn", type: "button", "aria-label": tr("sharedByMe"), title: tr("sharedByMe"), onclick: () => shared.openMine() }, [icon("share")]) : null,
+    me.admin ? el("button", { class: "icon-btn", type: "button", "aria-label": tr("adminTitle"), title: tr("adminTitle"), onclick: () => (location.hash = "#admin") }, [icon("admin")]) : null,
+  );
 }
 
 // What was dropped: files, and the audio and video inside dropped folders (at any
@@ -753,8 +774,12 @@ export function chooseFiles(files) {
   if (chosen.length) openNewSheet();
 }
 
-function openNewSheet() {
+// Whether the upload sheet offers sharing with ivrit.ai: known by the time a file is chosen.
+let shareChoice = false;
+
+async function openNewSheet() {
   const { el, icon } = host;
+  shareChoice = Boolean((await shared.whoami())?.uploader);
   // On the user's devices only: the on-device model speaks Hebrew alone.
   const onDevice = Boolean(boot?.localOnly);
   const languages = onDevice
@@ -828,21 +853,41 @@ function openNewSheet() {
   };
   select.addEventListener("change", drawWhere);
   drawWhere();
+  // Uploaders may share the files with ivrit.ai instead (with My files in Drive only):
+  // then there is no folder, no device, and the audio is always kept.
+  const ownOnly = [];
+  const sharing = shareChoice && !boot?.device && !onDevice
+    ? shared.uploadChoice((on) => {
+      for (const node of ownOnly) if (node) node.hidden = on;
+      if (!on) drawWhere();
+      else whereBox.hidden = true;
+    })
+    : null;
   const go = el("button", { class: "btn primary large", type: "submit", text: tr("transcribe") });
+  const folderRow = tree?.folders.length ? el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("saveTo") }), destination]) : null;
+  const keepRow = el("label", { class: "tr-check" }, [keep, el("span", {}, [
+    el("span", { text: tr(boot?.device ? "saveAudioHere" : "saveAudioInDrive") }),
+    boot?.device ? null : el("span", { class: "sub", text: tr("saveAudioInfoText") }),
+  ])]);
+  ownOnly.push(folderRow, keepRow);
   const form = el("form", { class: "stack tr-new" }, [
     list,
     more,
     el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("transcribeLanguage") }), select]),
     onDevice ? el("p", { class: "muted", text: tr(speakersHere() ? "localOnlyHintSpeakers" : "localOnlyHint") }) : whereBox,
-    tree?.folders.length ? el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("saveTo") }), destination]) : null,
-    el("label", { class: "tr-check" }, [keep, el("span", {}, [
-      el("span", { text: tr(boot?.device ? "saveAudioHere" : "saveAudioInDrive") }),
-      boot?.device ? null : el("span", { class: "sub", text: tr("saveAudioInfoText") }),
-    ])]),
+    sharing?.node,
+    folderRow,
+    keepRow,
     go,
   ]);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (sharing?.shared()) {
+      const files = chosen;
+      chosen = [];
+      host.sheet.close();
+      return send(files, { language: select.value, saveAudio: true, folder: null, where: "server", shared: true, rightsConfirmed: sharing.rightsConfirmed() });
+    }
     localStorage.setItem("tr_language", select.value);
     localStorage.setItem("tr_save_audio", String(keep.checked));
     const here = !whereBox.hidden && where === "device";
@@ -869,6 +914,7 @@ async function send(files, options) {
   else showList(folder);
   let queued = 0;
   let saved = 0;
+  let sharedQueued = 0;
   // On this device: when the user chose it for good, or for the rest of this
   // batch once the free time ran out.
   let onDevice = Boolean(boot?.localOnly) || options.where === "device";
@@ -883,12 +929,13 @@ async function send(files, options) {
     pending.set(id, { name: file.name, size: file.size, stage: "uploading", percent: 0, folder: options.folder });
     draw();
     try {
-      await api.precheck({ size: file.size, language: options.language, saveAudio: options.saveAudio });
-      await api.upload(file, options, ({ stage, percent }) => {
+      await api.precheck({ size: file.size, language: options.language, saveAudio: options.saveAudio, shared: options.shared, rightsConfirmed: options.rightsConfirmed });
+      const answer = await api.upload(file, options, ({ stage, percent }) => {
         pending.set(id, { name: file.name, size: file.size, stage, percent, folder: options.folder });
         draw();
       });
-      queued++;
+      if (answer?.shared_code) sharedQueued++;
+      else queued++;
       recorder.sent(file);
     } catch (err) {
       pending.delete(id);
@@ -912,6 +959,12 @@ async function send(files, options) {
   }
   if (queued) host.toast(queued > 1 ? tr("batchQueued", { count: queued }) : tr("fileQueued"));
   if (saved) host.toast(tr("localSaved"));
+  // Shared files are not in My files: where their links are.
+  if (sharedQueued) {
+    host.toast(tr("sharedQueued", { count: sharedQueued }));
+    shared.whoami(true);
+    shared.openMine();
+  }
   // Something to be told about when it is done: the app may ask about notifications.
   if (queued || saved) host.sent?.();
   renderQuota();
@@ -1077,11 +1130,14 @@ export async function transcribeHere(file, { saveAudio = true, origin = "app" } 
 
 // Back to a folder's list (the one shown, unless named), as from a transcript.
 function showList(to = folder) {
-  if (location.hash.startsWith("#t/")) {
+  if (/^#(t\/|s\/|admin)/.test(location.hash)) {
     history.replaceState(null, "", to ? `#f/${encodeURIComponent(to)}` : location.pathname);
   }
   showFolder(to);
 }
+
+// Back from a screen that is not one of My files (a shared file, the admins' page).
+export const backToList = () => showList(null);
 
 // The microphone is the Live tab's while it transcribes.
 function record() {
@@ -1098,9 +1154,20 @@ export function showScreen(node) {
 }
 
 // #t/<results id>[?f=<folder>&s=<segment>]: a transcript; #t/stats: Stats for Nerds;
-// #f/<folder>: a folder's list.
+// #f/<folder>: a folder's list; #s/<code>: a file shared with ivrit.ai; #admin: the
+// admins' page.
 async function route() {
   const inFolder = folderInHash();
+  const sharedLink = location.hash.match(/^#s\/([A-Za-z0-9_-]+)$/);
+  if (sharedLink) {
+    host.showTranscribe();
+    if (!$("tr-screen").hidden && reader.busy()) return;
+    return shared.open(sharedLink[1]);
+  }
+  if (location.hash === "#admin") {
+    host.showTranscribe();
+    return import("./admin.js").then((m) => m.open(host, showScreen, backToList));
+  }
   if (location.hash.startsWith("#f/")) {
     host.showTranscribe();
     if (!$("tr-screen").hidden && reader.busy()) return;
