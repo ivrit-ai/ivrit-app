@@ -19,7 +19,7 @@ notifications: those stay in the sheet.
 Built on the `shared-files` branch: server (`server/shared_files.py`, migration
 0009), web app (`web/transcription/shared.js`, `admin.js`, the reader's sources),
 the Android app-link change (needs a Play release), and the hub's background lane
-(eliezer-status, branch `app-background-lane`, not deployed; eliezer-status
+(ivrit-ai/eliezer#7, also on eliezer-status branch `app-background-lane`, not deployed; eliezer-status
 mirrors eliezer's `status_site/`, so the change belongs upstream too). Tested with
 `server/tests/test_shared_files.py` (65 checks: the real server, Postgres, an S3
 server), `server/tests/test_shared_hub.py` (8: through the real hub with that

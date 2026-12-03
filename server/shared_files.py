@@ -79,7 +79,7 @@ _last_save = TTLCache(maxsize=10_000, ttl=SECONDS_BETWEEN_SAVES)
 
 # What saves are checked against (a file's segment count), and overlays already read
 # (each version's object is written once, so it never goes stale).
-_results_facts = TTLCache(maxsize=256, ttl=3600)
+_segment_counts = TTLCache(maxsize=256, ttl=3600)
 _overlays = TTLCache(maxsize=512, ttl=3600)
 
 
@@ -212,12 +212,17 @@ def version_key(shared_id: str) -> str:
 # --- who may do what
 
 
+def person(email: str) -> str:
+    """An address as everything here keys people: trimmed, lower case."""
+    return email.strip().lower()
+
+
 def is_admin(email: Optional[str]) -> bool:
-    return bool(email) and email.strip().lower() in ADMIN_EMAILS
+    return bool(email) and person(email) in ADMIN_EMAILS
 
 
 async def is_uploader(db, email: Optional[str]) -> bool:
-    return bool(email) and (is_admin(email) or await db.is_uploader(email.strip().lower()))
+    return bool(email) and (is_admin(email) or await db.is_uploader(person(email)))
 
 
 def hours(seconds: float) -> float:
@@ -319,15 +324,14 @@ def merge_overlays(base: dict, latest: dict, mine: dict, resolve: Optional[str])
 # --- reading what is stored
 
 
-async def segment_facts(shared_id: str) -> dict:
+async def segment_count(shared_id: str) -> int:
     """How many sentences the transcript has (what saves are checked against)."""
-    facts = _results_facts.get(shared_id)
-    if facts is None:
+    count = _segment_counts.get(shared_id)
+    if count is None:
         raw = await store.get_bytes(results_key(shared_id))
-        results = json.loads(gzip.decompress(raw))["results"] if raw else []
-        facts = {"segments": len(results)}
-        _results_facts[shared_id] = facts
-    return facts
+        count = len(json.loads(gzip.decompress(raw))["results"]) if raw else 0
+        _segment_counts[shared_id] = count
+    return count
 
 
 async def overlay_at(db, shared_id: str, version: int) -> dict:
@@ -358,7 +362,7 @@ async def upload_refusal(db, email: Optional[str], rights_confirmed: bool) -> Op
         return refusal("errorNotUploader", 403)
     if not rights_confirmed:
         return refusal("errorRightsRequired", 400)
-    if await db.get_balance(email.strip().lower()) <= 0:
+    if await db.get_balance(person(email)) <= 0:
         return refusal("errorSharedHours", 402, remaining_hours=0)
     return None
 
@@ -367,7 +371,7 @@ async def prepare_job(db, *, email: str, duration: float, audio_path: str):
     """A transcoded shared upload, before it is queued: its length checked, its audio
     in the bucket, its hours charged. (True, shared_id) or (False, error payload);
     on refusal nothing is left behind."""
-    email = email.strip().lower()
+    email = person(email)
     if duration > MAX_SECONDS:
         return False, {
             "error": "errorSharedTooLong",
@@ -395,7 +399,7 @@ async def prepare_job(db, *, email: str, duration: float, audio_path: str):
 
 async def abandon_job(db, *, shared_id: str, email: str, duration: float):
     """A prepared upload that was not queued after all: its hours back, its audio gone."""
-    await db.add_balance(email.strip().lower(), duration, int(time.time()))
+    await db.add_balance(person(email), duration, int(time.time()))
     try:
         await store.delete(audio_key(shared_id))
     except Exception as e:
@@ -410,7 +414,7 @@ async def commit_job(
     await db.add_shared_file(
         shared_id,
         code,
-        email.strip().lower(),
+        person(email),
         filename,
         language,
         duration,
@@ -436,7 +440,6 @@ async def store_results(
     duration: float,
     completed_at: datetime,
     results: list,
-    engine: Optional[str],
 ):
     """The finished transcript, in the format of Drive's results file."""
     payload = {
@@ -449,8 +452,6 @@ async def store_results(
         "toc_version": os.environ.get("TOC_VER", "1.0"),
         "results": results,
     }
-    if engine:
-        payload["engine"] = engine
     await store.put_bytes(
         results_key(shared_id), gzip.compress(json.dumps(payload).encode("utf-8")), "application/gzip"
     )
@@ -461,7 +462,7 @@ async def job_failed(db, *, shared_id: str, email: str, duration: float, reason:
     """A job that will bring no transcript: its hours back, and the reason, for the
     uploader. Never raises (it runs on the job's failure path)."""
     try:
-        await db.add_balance(email.strip().lower(), duration, int(time.time()))
+        await db.add_balance(person(email), duration, int(time.time()))
         await db.set_shared_failed(shared_id, reason or "errorTranscriptionFailed")
     except Exception as e:
         logger.error("Recording the failure of shared file %s failed: %r", shared_id, e)
@@ -568,7 +569,7 @@ def install(app: FastAPI, db, app_user):
 
     async def signed_in(request: Request):
         email = await app_user(request)
-        return email.strip().lower() if email else None
+        return person(email) if email else None
 
     def signed_out() -> JSONResponse:
         return JSONResponse({"error": "signed_out"}, status_code=401)
@@ -754,8 +755,7 @@ def install(app: FastAPI, db, app_user):
             resolve = body.get("resolve")
             if base < 0 or resolve not in (None, "mine", "theirs"):
                 raise ValueError("base or resolve")
-            facts = await segment_facts(f["id"])
-            mine_ = checked_overlay(body, facts["segments"])
+            mine_ = checked_overlay(body, await segment_count(f["id"]))
         except (ValueError, TypeError, AttributeError) as e:
             logger.info("Refused a save of shared file %s: %s", f["id"], e)
             return refusal("errorEditsInvalid", 400)
@@ -873,7 +873,7 @@ def install(app: FastAPI, db, app_user):
         _, answer = await admin(request)
         if answer:
             return answer
-        await db.remove_uploader(who.strip().lower())
+        await db.remove_uploader(person(who))
         return no_store({"ok": True})
 
     @app.post("/admin/uploaders/{who}/hours", include_in_schema=False)

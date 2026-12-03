@@ -5464,7 +5464,6 @@ async def transcribe_job(job_desc, hub_entry=None):
                     db, shared_id=job_desc.shared_id, job_id=job_id, filename=job_desc.filename,
                     language=job_desc.language, duration=duration,
                     completed_at=job_results[job_id]["completion_time"], results=job_results[job_id]["results"],
-                    engine=None,
                 )
                 transcript_delivered = True
             except Exception as e:

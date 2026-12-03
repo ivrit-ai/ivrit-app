@@ -302,10 +302,21 @@ class Database:
         the files' history holds together without naming the person."""
         for table in ("quota_buckets", "drive_grants", "user_settings", "push_subscriptions", "consents"):
             await self.execute(f"DELETE FROM {table} WHERE user_email = ?", user_email)
-        pseudonym = await self.pseudonym_for(user_email, int(time.time()))
-        await self.execute("UPDATE shared_versions SET saved_by = ? WHERE saved_by = ?", pseudonym, user_email)
-        await self.execute("UPDATE shared_files SET uploader_email = ? WHERE uploader_email = ?", pseudonym, user_email)
-        await self.execute("UPDATE shared_hours_grants SET email = ? WHERE email = ?", pseudonym, user_email)
+        took_part = await self.fetchrow(
+            "SELECT 1 AS yes FROM shared_versions WHERE saved_by = ? UNION ALL "
+            "SELECT 1 FROM shared_files WHERE uploader_email = ? UNION ALL "
+            "SELECT 1 FROM shared_hours_grants WHERE email = ? LIMIT 1",
+            user_email,
+            user_email,
+            user_email,
+        )
+        if took_part:
+            pseudonym = await self.pseudonym_for(user_email, int(time.time()))
+            await self.execute("UPDATE shared_versions SET saved_by = ? WHERE saved_by = ?", pseudonym, user_email)
+            await self.execute(
+                "UPDATE shared_files SET uploader_email = ? WHERE uploader_email = ?", pseudonym, user_email
+            )
+            await self.execute("UPDATE shared_hours_grants SET email = ? WHERE email = ?", pseudonym, user_email)
         for table in ("uploaders", "shared_balance", "pseudonyms"):
             await self.execute(f"DELETE FROM {table} WHERE email = ?", user_email)
 

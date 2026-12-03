@@ -203,11 +203,13 @@ function settle(conflicts) {
 // ------------------------------------------------------------------ uploading
 
 // The upload sheet's part for uploaders: a switch to share the files with ivrit.ai, and,
-// when on, the rights they confirm. {node, value()} -> null, or {rightsConfirmed}.
+// when on, the rights they confirm: {node, shared(), rightsConfirmed()}. onChange(on)
+// lets the sheet hide what applies to the user's own files only.
 export function uploadChoice(onChange) {
   const { el } = host;
   const on = el("input", { type: "checkbox" });
-  const rights = el("input", { type: "checkbox", required: true });
+  // Required only while sharing: the form checks it then, and only then.
+  const rights = el("input", { type: "checkbox" });
   const rightsRow = el("label", { class: "tr-check", hidden: true }, [rights, el("span", {}, [
     el("span", { text: tr("sharedRights") }),
     el("a", { class: "sub", href: licenseUrl(), target: "_blank", rel: "noopener", text: tr("licenseLink") }),
@@ -218,7 +220,6 @@ export function uploadChoice(onChange) {
     rights.required = on.checked;
     onChange(on.checked);
   });
-  rights.required = false;
   const node = el("div", { class: "stack tr-shared-choice" }, [
     el("label", { class: "tr-check" }, [on, el("span", {}, [
       el("span", { text: tr("sharedUpload") }),
