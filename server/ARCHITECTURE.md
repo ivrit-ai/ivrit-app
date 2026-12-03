@@ -62,6 +62,13 @@ ivrit.ai is a Hebrew-focused audio transcription service built as a non-profit p
 - Quota is debited before transcription and refunded if the job never delivers a transcript
 - See [Failed Jobs](#failed-jobs) for what a user sees when a job dies
 
+### Shared Files
+- Uploaders (admins by `ADMIN_EMAILS`, others added by them) share recordings with ivrit.ai for volunteers to correct: kept in the app's bucket (`S3_*`), not the uploader's Drive (`shared_files.py`)
+- Charged to the uploader's fixed balance of hours (admins top it up), never to the weekly quota; through the hub, a background job on Eliezer's edges, never RunPod
+- Each file opens by a link (`/s/<code>`) for anyone signed in; every save is a new version, merged with others' entry by entry
+- Admins turn links off, replace them, and export files to another bucket (`EXPORT_S3_*`)
+- Decisions in `docs/shared-files.md` (repo root)
+
 ### Deployment Modes
 - **Cloud:** Google OAuth + Google Drive storage + RunPod GPU compute
 - **Local/On-Premise:** Local filesystem storage + local GPU inference, no OAuth required
@@ -121,6 +128,7 @@ build_bundle.py           PyInstaller bundling script
 | Push | `GET /sw.js` (unauthenticated), `GET /push/config`, `POST /push/subscribe` |
 | Share target | `POST /share-target` (unauthenticated fallback; the worker normally answers it) |
 | System | `GET /languages`, `POST /client_heartbeat`, `GET /stats` (unauthenticated: aggregates only, transcripts made on phones included as `on_device`; the app site's page is `/nerds/`, web/nerds/) |
+| Shared files (`shared_files.py`, app site only) | `GET /shared/whoami`, `GET /shared/mine`, `GET /shared/{code}`, `GET|HEAD /shared/{code}/audio` (signed link, ranges), `GET /shared/{code}/results`, `GET /shared/{code}/edits`, `POST /shared/{code}/versions`, `POST /consents/dataset-license`; admins: `GET`/`POST /admin/uploaders`, `DELETE /admin/uploaders/{email}`, `POST /admin/uploaders/{email}/hours`, `GET /admin/shared`, `POST /admin/shared/{id}/link`, `POST /admin/export`; a shared upload is `POST /upload` with `shared=true`, `rights_confirmed=true` |
 | On-device benchmark (`bench.py`, app site only, unauthenticated) | `POST /bench/results` (a phone's run of ivrit-ai/turbo-benchmark: stored in `bench_results`, its transcript scored here against `bench/benchmark-he.txt`), `GET /bench/results/{id}`, `GET /bench/top` (each phone's fastest run); pages at `/bench/` (web/bench/) and the app's Lab page |
 
 ## Job Queue
@@ -179,6 +187,11 @@ Jobs go through: upload -> pre-transcoding (ffmpeg to OPUS) -> queue -> RunPod/l
 | `VAPID_SUBJECT` | (none) | Contact for push services: `mailto:...` or an https URL |
 | `TOC_CACHE_MAX_SIZE` | `100` | Max entries in the TOC LRU cache |
 | `TOC_VER` | `1.0` | TOC format version |
+| `ADMIN_EMAILS` | (empty) | Comma-separated addresses of shared files' admins |
+| `SHARED_MAX_HOURS` | `3` | Longest shared file, in hours |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION` | (injected by xhost) | The app's bucket, for shared files; without them shared files are off |
+| `EXPORT_S3_ENDPOINT`, `EXPORT_S3_BUCKET`, `EXPORT_S3_PREFIX`, `EXPORT_S3_ACCESS_KEY_ID`, `EXPORT_S3_SECRET_ACCESS_KEY`, `EXPORT_S3_REGION` | (none) | Where admins export shared files; export is off without them |
+| `HUB_APP` | (empty) | This app server's name at the hub when several share it (staging); empty for production. Set only once the hub has the app partition |
 
 ### `config.json` (Language & Model Configuration)
 
