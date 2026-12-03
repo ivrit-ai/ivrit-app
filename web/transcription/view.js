@@ -266,10 +266,10 @@ async function drawSharedButtons() {
   const me = await shared.whoami();
   const box = $("tr-shared-buttons");
   if (!me || !box) return;
-  box.replaceChildren(
+  box.replaceChildren(...[
     me.uploader ? el("button", { class: "icon-btn", type: "button", "aria-label": tr("sharedByMe"), title: tr("sharedByMe"), onclick: () => shared.openMine() }, [icon("share")]) : null,
     me.admin ? el("button", { class: "icon-btn", type: "button", "aria-label": tr("adminTitle"), title: tr("adminTitle"), onclick: () => (location.hash = "#admin") }, [icon("admin")]) : null,
-  );
+  ].filter(Boolean));
 }
 
 // What was dropped: files, and the audio and video inside dropped folders (at any

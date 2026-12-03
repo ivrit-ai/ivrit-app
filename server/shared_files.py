@@ -759,7 +759,6 @@ def install(app: FastAPI, db, app_user):
         except (ValueError, TypeError, AttributeError) as e:
             logger.info("Refused a save of shared file %s: %s", f["id"], e)
             return refusal("errorEditsInvalid", 400)
-        _last_save[(email, f["id"])] = True
 
         for _ in range(3):
             latest = await db.latest_shared_version(f["id"])
@@ -797,6 +796,9 @@ def install(app: FastAPI, db, app_user):
             )
             if await db.add_shared_version(f["id"], latest_version + 1, base, key, email, now):
                 _overlays[key] = merged
+                # Only a save that made a version counts: settling a conflict right
+                # after it was reported is not saving too often.
+                _last_save[(email, f["id"])] = True
                 return no_store(
                     {
                         "version": latest_version + 1,

@@ -1693,11 +1693,14 @@ const transcriptionHost = {
   icon,
   // This site's API with the app's own session (shared files: the transcription API's
   // cookie is Drive's, and a volunteer may have no Drive): JSON, or the response.
-  server: (path, options) => server(path, options),
+  // Refused, as the transcription API refuses: an ApiRefusal, its words in .data.
+  server: (path, options) => server(path, options).catch((err) => {
+    throw err instanceof ApiError ? new transcribeApi.ApiRefusal(err.status, err.detail) : err;
+  }),
   serverFetch: async (path) => {
     const token = await appToken();
     const res = await fetch(path, { credentials: "same-origin", headers: token ? { authorization: `Bearer ${token}` } : {} });
-    if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+    if (!res.ok) throw new transcribeApi.ApiRefusal(res.status, await res.json().catch(() => null));
     return res;
   },
   toast: (message) => toast(message),

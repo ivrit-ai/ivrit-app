@@ -389,6 +389,8 @@ def main():
             status == 201 and answer["version"] == 1 and not answer["mergedOthers"],
             answer,
         )
+        status, answer = save(VOLUNTEER, {"base": 1, "edits": {"0": "תוקן שוב"}})
+        check("saving another version within 3 seconds is refused", status == 429, answer)
         time.sleep(3.2)
         status, answer = save(
             VOLUNTEER,
@@ -400,8 +402,6 @@ def main():
             },
         )
         check("a save that changes nothing makes no version", status == 200 and answer.get("unchanged"), answer)
-        status, answer = save(VOLUNTEER, {"base": 1, "edits": {"0": "תוקן שוב"}})
-        check("saving again within 3 seconds is refused", status == 429, answer)
 
         post(EDITOR, "/consents/dataset-license", {"version": opened["licenseVersion"]})
         status, answer = save(
@@ -445,7 +445,6 @@ def main():
             and answer["latest"]["version"] == 3,
             answer,
         )
-        time.sleep(3.2)
         status, answer = save(
             EDITOR,
             {
