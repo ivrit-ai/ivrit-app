@@ -65,7 +65,8 @@ function probeDuration(file) {
 // The file's sound, mono, at 16 kHz where the browser can resample while decoding
 // (else at its own rate, resampled in the worker). Too long or too large is told
 // before the file is read where the browser can tell, and after decoding otherwise.
-async function decode(file) {
+// Turbo's too (turbo.js).
+export async function decode(file) {
   if (file.size > MAX_BYTES) throw new TooLarge(file.size);
   const seconds = await probeDuration(file);
   if (seconds > MAX_SECONDS) throw new TooLong(seconds);

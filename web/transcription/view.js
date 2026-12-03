@@ -14,10 +14,12 @@
 
 import * as api from "./api.js";
 import * as device from "./device.js";
+import * as folderCopy from "./folder.js";
 import * as reader from "./reader.js";
 import * as recorder from "./recorder.js";
 import { bundled } from "./local/bundle.js";
 import * as local from "./local/local.js";
+import * as turbo from "./local/turbo.js";
 import { language, serverError, setLanguage, tr } from "./strings.js";
 import { clock } from "./transcript.js";
 
@@ -859,6 +861,9 @@ function openNewSheet() {
 // One after another, as transcribe.ivrit.ai did: each checked, uploaded and
 // prepared by the server, then queued; the list shows each on its way.
 async function send(files, options) {
+  // Into this device's My files: the folder copy may need the browser's leave again,
+  // asked while this is still the user's click.
+  if (boot?.device) folderCopy.ask();
   // The list follows the files to where they are going.
   if (options.folder !== folder) openFolder(options.folder);
   else showList(folder);
@@ -961,6 +966,27 @@ function outOfTimeChoice() {
   });
 }
 
+// Turbo's first download (~900 MB), asked about once: taken, or the small model
+// for the rest of this visit.
+let turboAnswer = null;
+async function turboAgreed() {
+  if (await turbo.downloaded()) return true;
+  turboAnswer ??= new Promise((resolve) => {
+    const { el } = host;
+    let chosen = false;
+    const pick = (value) => () => {
+      chosen = value;
+      host.sheet.close();
+    };
+    host.sheet.open(tr("turboDownloadTitle"), el("div", { class: "stack" }, [
+      el("p", { class: "muted", text: tr("turboDownloadBody", { megabytes: turbo.DOWNLOAD_MB }) }),
+      el("button", { class: "btn primary", type: "button", text: tr("turboDownloadOk"), onclick: pick(true) }),
+      el("button", { class: "btn", type: "button", text: tr("turboDownloadSmall"), onclick: pick(false) }),
+    ]), () => resolve(chosen));
+  });
+  return turboAnswer;
+}
+
 // One file through the on-device model, with progress in its card, then into My
 // files. False when it could not be done (the user was told why).
 async function sendLocally(file, options, id) {
@@ -986,23 +1012,34 @@ async function sendLocally(file, options, id) {
   }
   card({ phase: "decoding", percent: 0 });
   let transcribingSince = null;
+  const onProgress = ({ stage, fraction }) => {
+    if (stage === "transcribing" && transcribingSince === null) transcribingSince = { at: Date.now(), fraction };
+    // Time left, from the pace so far (after the first few percent).
+    let left = null;
+    if (stage === "transcribing" && fraction - transcribingSince.fraction > 0.03) {
+      const rate = (fraction - transcribingSince.fraction) / (Date.now() - transcribingSince.at);
+      left = (1 - fraction) / rate / 1000;
+    }
+    card({ phase: stage, percent: fraction * 100, left });
+  };
   try {
-    const { segments, duration } = await local.transcribe(file, {
-      onProgress: ({ stage, fraction }) => {
-        if (stage === "transcribing" && transcribingSince === null) transcribingSince = { at: Date.now(), fraction };
-        // Time left, from the pace so far (after the first few percent).
-        let left = null;
-        if (stage === "transcribing" && fraction - transcribingSince.fraction > 0.03) {
-          const rate = (fraction - transcribingSince.fraction) / (Date.now() - transcribingSince.at);
-          left = (1 - fraction) / rate / 1000;
-        }
-        card({ phase: stage, percent: fraction * 100, left });
-      },
-    });
+    // Turbo on this browser's GPU, with speakers, where it can (and the user took
+    // its download); the small model otherwise, and where Turbo fails.
+    let done = null;
+    if ((await turbo.available()) && (await turboAgreed())) {
+      try {
+        done = await turbo.transcribe(file, { onProgress });
+      } catch (err) {
+        if (!(err instanceof turbo.Unavailable)) throw err;
+        transcribingSince = null;
+      }
+    }
+    done ??= { ...(await local.transcribe(file, { onProgress })), engine: local.ENGINE };
+    const { segments, duration, engine } = done;
     card({ phase: "saving", percent: 100 });
     try {
       const saved = await api.saveLocalFitting(
-        { filename: file.name, language: local.LANGUAGE, duration_seconds: duration, folder: options.folder, origin: options.origin, engine: local.ENGINE },
+        { filename: file.name, language: local.LANGUAGE, duration_seconds: duration, folder: options.folder, origin: options.origin, engine },
         segments,
         options.saveAudio ? file : null
       );

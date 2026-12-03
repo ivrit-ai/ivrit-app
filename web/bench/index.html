@@ -25,13 +25,18 @@
       <h1>בדיקת מהירות: תמלול בטלפון</h1>
       <p>כמה זמן לוקח לטלפון לתמלל 5 דקות של עברית עם מודל ה-Turbo של ivrit.ai, בלי לשלוח את ההקלטה לשרת, וכמה מדויק התמלול. אפשר להריץ את הבדיקה באפליקציה של ivrit.ai, בדף המעבדה.</p>
       <div id="run"></div>
-      <h2>הטלפונים המהירים</h2>
+      <h2>התוצאות</h2>
+      <div class="bench-views" role="group" aria-label="תצוגה">
+        <button type="button" data-view="best" aria-pressed="true">הטובה ביותר לכל מכשיר</button>
+        <button type="button" data-view="all" aria-pressed="false">כל המדידות</button>
+      </div>
       <label class="note"><input id="versions" type="checkbox" /> הצג מודל וגרסה</label>
-      <div id="board"><p class="note">טוען…</p></div>
-      <p class="note">לכל טלפון, ההרצה המהירה ביותר שלו. ✓: הרצה ש-Google Play אימת (האפליקציה המקורית, על טלפון שעבר את בדיקת המכשיר של Google). הדיוק: כמה מהמילים נכונות, מול תמלול ידני של ההקלטה (מאגר ההערכה של ivrit.ai). הגרסאות משתנות עם הזמן, והתוצאות משתפרות.</p>
+      <div id="board" class="bench-wide"><p class="note">טוען…</p></div>
+      <p class="note" id="about-best">לכל מכשיר, ההרצה המהירה ביותר שלו. ✓: הרצה ש-Google Play אימת (האפליקציה המקורית, על טלפון שעבר את בדיקת המכשיר של Google). הדיוק: כמה מהמילים נכונות, מול תמלול ידני של ההקלטה (מאגר ההערכה של ivrit.ai). הגרסאות משתנות עם הזמן, והתוצאות משתפרות.</p>
+      <p class="note" id="about-all" hidden>כל ההרצות שנשלחו, מאומתות או לא (✓: Google Play אימת). אפשר למיין לפי כל עמודה: לחיצה על הכותרת, ושוב להפוך את הסדר.</p>
     </main>
     <script type="module">
-      import { card, board, STYLE } from "./card.js";
+      import { card, board, measurements, COLUMNS, STYLE } from "./card.js";
       document.head.append(Object.assign(document.createElement("style"), { textContent: STYLE }));
       const id = new URLSearchParams(location.search).get("id");
       if (id) {
@@ -41,20 +46,56 @@
             document.getElementById("run").innerHTML = run ? card(run, null) : `<p class="note">התוצאה לא נמצאה.</p>`;
           });
       }
-      let runs = [];
-      const draw = () => {
-        document.getElementById("board").innerHTML = runs.length
-          ? board(runs, document.getElementById("versions").checked)
-          : `<p class="note">עוד אין תוצאות.</p>`;
-      };
+      // Two views: each device's best (/bench/top), and every measurement (/bench/runs),
+      // sorted by the column chosen. The view is kept in the address (?view=all).
+      const params = new URLSearchParams(location.search);
+      let view = params.get("view") === "all" ? "all" : "best";
+      let sort = { key: "date", ascending: false };
+      const loaded = {};
+      const fetchRuns = (which) =>
+        (loaded[which] ??= fetch(which === "all" ? "/bench/runs" : "/bench/top")
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+          .then((data) => data.runs)
+          .catch((e) => {
+            delete loaded[which];
+            throw e;
+          }));
+      const boardEl = document.getElementById("board");
+      async function draw() {
+        for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+        document.getElementById("about-best").hidden = view !== "best";
+        document.getElementById("about-all").hidden = view !== "all";
+        const versions = document.getElementById("versions").checked;
+        let runs;
+        try {
+          runs = await fetchRuns(view);
+        } catch {
+          boardEl.innerHTML = `<p class="note">לא ניתן לטעון את הטבלה.</p>`;
+          return;
+        }
+        if (!runs.length) boardEl.innerHTML = `<p class="note">עוד אין תוצאות.</p>`;
+        else boardEl.innerHTML = view === "all" ? measurements(runs, sort, versions) : board(runs, versions);
+      }
+      document.querySelector(".bench-views").addEventListener("click", (event) => {
+        const chosen = event.target.closest("[data-view]")?.dataset.view;
+        if (!chosen || chosen === view) return;
+        view = chosen;
+        const url = new URL(location.href);
+        if (view === "all") url.searchParams.set("view", "all");
+        else url.searchParams.delete("view");
+        history.replaceState(null, "", url);
+        draw();
+      });
+      boardEl.addEventListener("click", (event) => {
+        const key = event.target.closest("[data-sort]")?.dataset.sort;
+        if (!key) return;
+        // Again on the same column: the other way. A new one: best first (fastest, most accurate, newest; A to Z).
+        const text = COLUMNS.find((c) => c.key === key)?.text;
+        sort = key === sort.key ? { key, ascending: !sort.ascending } : { key, ascending: text || key === "seconds" };
+        draw();
+      });
       document.getElementById("versions").addEventListener("change", draw);
-      fetch("/bench/top")
-        .then((r) => r.json())
-        .then((top) => {
-          runs = top.runs;
-          draw();
-        })
-        .catch(() => (document.getElementById("board").innerHTML = `<p class="note">לא ניתן לטעון את הטבלה.</p>`));
+      draw();
     </script>
   </body>
 </html>

@@ -1,6 +1,7 @@
 // The on-device benchmark's result, as the Lab page (just run) and /bench/ (shared)
 // show it: a run's report (server/bench.py: what Benchmark.java sent, scored here)
-// as a card, and the leaderboard as a table. Hebrew, as these pages are.
+// as a card, the leaderboard (each device's best) and every measurement as tables.
+// Hebrew, as these pages are.
 
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -70,7 +71,7 @@ export function board(runs, versions) {
   const rows = runs.map((r, i) => `<tr>
     <td class="n">${i + 1}</td>
     <td><a href="/bench/?id=${encodeURIComponent(r.id)}">${esc(phone(r))}</a>${r.verified ? ` <span title="מאומת על ידי Google Play">✓</span>` : ""}${r.device?.soc ? `<div class="bench-soc">${esc(r.device.soc)}</div>` : ""}
-      ${versions ? `<div class="bench-soc">${esc(r.engine)} · ${esc(r.app)}</div>` : ""}</td>
+      ${versions ? `<div class="bench-soc">${esc(r.engine)} · ${esc(r.app)}</div>` : ""}<div class="bench-soc bench-narrow">${esc(where(r))}</div></td>
     <td class="n">${clock(r.seconds)}</td>
     <td class="n">${speed(r).toFixed(2)}×</td>
     <td class="n">${r.wer == null ? "—" : `${((1 - r.wer) * 100).toFixed(1)}%`}</td>
@@ -78,6 +79,38 @@ export function board(runs, versions) {
   </tr>`);
   return `<table class="bench-board"><thead><tr><th>#</th><th>מכשיר</th><th>זמן</th><th>מהירות</th><th>דיוק</th><th>רץ על</th></tr></thead>
     <tbody>${rows.join("")}</tbody></table>`;
+}
+
+// Every measurement, by the column chosen (a header's button; again, the other way).
+const day = new Intl.DateTimeFormat("he-IL", { day: "numeric", month: "numeric", year: "2-digit" });
+export const COLUMNS = [
+  { key: "device", label: "מכשיר", value: (r) => phone(r), text: true },
+  { key: "date", label: "תאריך", value: (r) => r.created_at },
+  { key: "seconds", label: "זמן", value: (r) => r.seconds },
+  { key: "speed", label: "מהירות", value: (r) => speed(r) },
+  { key: "accuracy", label: "דיוק", value: (r) => (r.wer == null ? -1 : 1 - r.wer) },
+  { key: "where", label: "רץ על", value: (r) => where(r), text: true },
+];
+
+export function measurements(runs, sort, versions) {
+  const column = COLUMNS.find((c) => c.key === sort.key) || COLUMNS[2];
+  const sign = sort.ascending ? 1 : -1;
+  const sorted = [...runs].sort((a, b) => {
+    const x = column.value(a), y = column.value(b);
+    return sign * (column.text ? String(x).localeCompare(String(y), "he") : x - y);
+  });
+  const head = COLUMNS.map((c) => `<th><button type="button" class="bench-sort" data-sort="${c.key}" aria-sort="${
+    c.key === column.key ? (sort.ascending ? "ascending" : "descending") : "none"}">${c.label}${c.key === column.key ? (sort.ascending ? " ▲" : " ▼") : ""}</button></th>`);
+  const rows = sorted.map((r) => `<tr>
+    <td><a href="/bench/?id=${encodeURIComponent(r.id)}">${esc(phone(r))}</a>${r.verified ? ` <span title="מאומת על ידי Google Play">✓</span>` : ""}${r.device?.soc ? `<div class="bench-soc">${esc(r.device.soc)}</div>` : ""}
+      ${versions ? `<div class="bench-soc">${esc(r.engine)} · ${esc(r.app)}</div>` : ""}<div class="bench-soc bench-narrow">${esc(where(r))}</div></td>
+    <td class="n">${r.created_at ? day.format(r.created_at * 1000) : "—"}</td>
+    <td class="n">${clock(r.seconds)}</td>
+    <td class="n">${speed(r).toFixed(2)}×</td>
+    <td class="n">${r.wer == null ? "—" : `${((1 - r.wer) * 100).toFixed(1)}%`}</td>
+    <td>${esc(where(r))}</td>
+  </tr>`);
+  return `<table class="bench-board"><thead><tr>${head.join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
 export const STYLE = `
@@ -96,4 +129,15 @@ export const STYLE = `
   .bench-board th, .bench-board td { padding: 8px 4px; border-top: 1px solid var(--line-soft); text-align: start; vertical-align: top; }
   .bench-board td.n { direction: ltr; text-align: end; font-variant-numeric: tabular-nums; }
   .bench-soc { font-size: 12px; color: var(--muted); }
+  .bench-sort { all: unset; cursor: pointer; font-weight: 600; }
+  .bench-sort:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+  .bench-views { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+  .bench-views button { font: inherit; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); background: none; color: inherit; cursor: pointer; }
+  .bench-views button[aria-pressed="true"] { background: var(--ink, currentColor); color: var(--card, #fff); border-color: transparent; }
+  .bench-wide { overflow-x: auto; }
+  .bench-narrow { display: none; }
+  @media (max-width: 560px) {
+    .bench-board th:last-child, .bench-board td:last-child { display: none; }
+    .bench-narrow { display: block; }
+  }
 `;

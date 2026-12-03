@@ -4,6 +4,8 @@ import * as transcribeApi from "./transcription/api.js";
 import * as transcription from "./transcription/view.js";
 import * as live from "./transcription/live-view.js";
 import * as device from "./transcription/device.js";
+import * as turbo from "./transcription/local/turbo.js";
+import * as folder from "./transcription/folder.js";
 import * as transcriptionSettings from "./transcription/settings.js";
 import * as watches from "./transcription/watches.js";
 import { useBundledModel } from "./transcription/local/bundle.js";
@@ -262,7 +264,7 @@ function whenever(iso) {
 // Where notifications come from: web push in a browser, Firebase in the app.
 // The rest of the page asks this, never the browser directly.
 let nativeStatus = null;
-// Whether the phone's own transcripts come with speakers (its Turbo model, not the
+// Whether the device's own transcripts come with speakers (its Turbo model, not the
 // small one), as it last said (transcriptionHost.onDeviceModel).
 let deviceSpeakers = false;
 const notify = shell
@@ -1156,6 +1158,65 @@ async function renderStorage() {
   $("storage").textContent = t("storageBody", await store.count());
 }
 
+// Where My files is kept, in a browser: signed in, Drive or this browser only (the
+// user's choice); signed out, this browser. Kept here, also a copy in a folder on
+// this computer, where the browser can write to one (transcription/folder.js).
+async function renderFilesWhere() {
+  const panel = $("files-panel");
+  if (shell) return (panel.hidden = true);
+  const here = !state.me || device.keptHere();
+  const parts = [];
+  if (state.me) {
+    const choice = (value, title, sub) =>
+      el("label", { class: "tr-check" }, [
+        el("input", { type: "radio", name: "files-where", value, checked: (value === "here") === here, onchange: () => chooseFilesWhere(value) }),
+        el("span", {}, [el("span", { text: title }), el("span", { class: "sub", text: sub })]),
+      ]);
+    parts.push(choice("drive", t("filesWhereDrive"), t("filesWhereDriveSub")), choice("here", t("filesWhereHere"), t("filesWhereHereSub")));
+  }
+  if (here && folder.supported()) parts.push(await folderRow());
+  panel.hidden = !parts.length;
+  $("files-where").replaceChildren(...parts);
+}
+
+async function folderRow() {
+  const now = await folder.state();
+  const choose = async () => {
+    if (await folder.choose()) renderFilesWhere();
+  };
+  return el("div", { class: "stack" }, [
+    el("p", { class: "muted", text: t("folderBody") }),
+    now ? el("p", { text: t("folderIn", now.name) }) : null,
+    now && now.access !== "granted" ? el("p", { class: "muted", text: t("folderNeedsAccess") }) : null,
+    el("div", { class: "row" }, now
+      ? [
+          now.access !== "granted"
+            ? el("button", { class: "btn primary", type: "button", text: t("folderAllow"), onclick: async () => {
+                await folder.ask();
+                renderFilesWhere();
+              } })
+            : null,
+          el("button", { class: "btn", type: "button", text: t("folderChange"), onclick: choose }),
+          el("button", { class: "btn quiet", type: "button", text: t("folderStop"), onclick: async () => {
+            await folder.forget();
+            renderFilesWhere();
+          } }),
+        ]
+      : [el("button", { class: "btn", type: "button", text: t("folderChoose"), onclick: choose })]),
+  ]);
+}
+
+// My files starts afresh from where it is now kept. To Drive, Drive connected first
+// (Google's sign-in, which may leave the page and come back).
+async function chooseFilesWhere(value) {
+  device.keepHere(value === "here");
+  if (value === "drive" && !state.settings?.driveConnected && !(await connectDrive())) {
+    device.keepHere(true);
+    return renderFilesWhere();
+  }
+  location.reload();
+}
+
 async function renderDiagnostics() {
   if (shell) {
     await notify.refresh();
@@ -1675,12 +1736,18 @@ const transcriptionHost = {
   // The microphone is the Live tab's while it transcribes.
   liveBusy: () => live.busy(),
   // My files on the device: the way to Drive (signed in, the panel above has it).
-  deviceAction: () => (state.me ? null : { label: t("continueGoogle"), run: () => signInWithGoogle() }),
+  deviceAction: () =>
+    state.me ? { label: t("filesWhereChange"), run: () => showView("settings") } : { label: t("continueGoogle"), run: () => signInWithGoogle() },
   // The model the phone transcribes with, where it can run ivrit.ai's Turbo model
   // (the shell's "turboModel"), and where it runs: {model, ready, processor, gpu},
   // choosing what `choice` ({model} or {processor}) names.
   onDeviceModel: async (choice) => {
-    if (!shell || !nativeStatus?.features?.includes("turboModel")) return null;
+    if (!shell) {
+      // A browser: Turbo on its GPU where it can (transcription/local/turbo.js).
+      deviceSpeakers = await turbo.available();
+      return null;
+    }
+    if (!nativeStatus?.features?.includes("turboModel")) return null;
     let current = await shell.ivrit.onDeviceModel(choice ?? {});
     // Recordings are Turbo's, the small model live transcription's only: an app from
     // before (which had the small one as a choice, and the default) moves to Turbo.
@@ -1787,13 +1854,15 @@ $("landing-files").addEventListener("click", () => showView("transcribe"));
 // ---------------------------------------------------------------- My files
 
 // My files: in Google Drive when this browser or phone has it, else kept on the
-// device (transcription/device.js), signed out or signed in without Drive. Resolves
+// device (transcription/device.js), signed out, signed in without Drive, or by the
+// user's choice in this browser (Settings, renderFilesWhere). Resolves
 // to "drive", "device", or null when it cannot tell yet (offline).
 let filesReady = null;
 
 function showFiles() {
   filesReady ??= (async () => {
-    if (state.me && !state.me.offline) {
+    // Signed in, My files is in Drive unless the user keeps it in this browser (Settings).
+    if (state.me && !state.me.offline && !device.keptHere()) {
       if (await showTranscribeApp()) return "drive";
       // Not Drive's refusal but no answer at all: neither, for now.
       if ($("transcribe-connect").hidden) return null;
@@ -1957,6 +2026,7 @@ function rerender() {
       renderLocaleSwitches();
       renderThemeSwitch();
       renderVersion().catch(() => {});
+      renderFilesWhere().catch(() => {});
     }
     return;
   }
@@ -1974,6 +2044,7 @@ function rerender() {
     renderPermission();
     renderDevices().catch(() => {});
     renderStorage();
+    renderFilesWhere().catch(() => {});
     renderDiagnostics();
     loadSettings().then(renderClipsSetting);
     transcriptionSettings.render($("transcribe-settings-box"), transcriptionHost, (bootData) => {

@@ -243,6 +243,14 @@ class Database:
             limit,
         )
 
+    async def bench_runs(self, benchmark: str, limit: int):
+        """Every run, verified or not, newest first."""
+        return await self.fetch(
+            "SELECT * FROM bench_results WHERE benchmark = ? ORDER BY created_at DESC LIMIT ?",
+            benchmark,
+            limit,
+        )
+
     # ---- web push subscriptions ----
 
     async def save_push_subscription(

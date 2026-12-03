@@ -9,6 +9,8 @@
 // and never another account's. Once Drive is connected, they can be moved there
 // (view.js, moveToDrive).
 
+import * as folder from "./folder.js";
+
 const DB_NAME = "ivrit-device-files";
 const TOP = "device"; // the top folder's id, as folders' parent
 const STORES = ["entries", "results", "edits", "audio", "folders"];
@@ -18,6 +20,23 @@ export const setOwner = (sub) => (owner = sub || null);
 const mine = (row) => row.owner == null || row.owner === owner;
 
 export const supported = () => Boolean(self.indexedDB);
+
+// Signed in with Drive, My files may still be kept in this browser only (Settings):
+// then everything is transcribed here, and nothing reaches the server.
+const KEPT_HERE = "files_kept_here";
+export function keptHere() {
+  try {
+    return localStorage.getItem(KEPT_HERE) === "1";
+  } catch {
+    return false;
+  }
+}
+export function keepHere(on) {
+  try {
+    if (on) localStorage.setItem(KEPT_HERE, "1");
+    else localStorage.removeItem(KEPT_HERE);
+  } catch {}
+}
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -163,6 +182,8 @@ export async function save(meta, segments, audio) {
     s.results.put(doc, id);
     if (audio) s.audio.put(audio, id);
   });
+  // And a copy in the user's folder on this computer, where they chose one (folder.js).
+  await folder.copy(meta, segments, audio).catch((err) => console.warn("folder copy", err));
   return { results_id: id, withoutAudio: false };
 }
 

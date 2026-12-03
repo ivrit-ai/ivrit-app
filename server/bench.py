@@ -3,7 +3,8 @@ Turbo model (the app's Lab page, Benchmark.java), and post how it went here. The
 transcript is scored here against the recording's reference, so every phone is
 scored alike; each run gets a page of its own (/bench/?id=…), and the best verified
 run of each phone makes the leaderboard (/bench/): verified runs only, once the
-site can check (below); until then, every run, marked unverified.
+site can check (below); until then, every run, marked unverified. /bench/runs has
+every run, verified or not (the page's "all measurements").
 
 Verified: Google Play vouched for the result (Play Integrity's standard request,
 its request hash the SHA-256 of the result as posted): the genuine app from Play
@@ -224,6 +225,15 @@ def install(app: FastAPI, db):
     async def bench_top():
         # Until the site can check Play's word (PLAY_INTEGRITY_*), every run, marked unverified.
         rows = await db.bench_board(BENCHMARK, integrity.available(), 200)
+        return JSONResponse(
+            {"benchmark": BENCHMARK, "audioSeconds": AUDIO_SECONDS, "runs": [public(r) for r in rows]},
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/bench/runs", include_in_schema=False)
+    async def bench_runs():
+        # Every measurement, each marked verified or not, for the page's second view.
+        rows = await db.bench_runs(BENCHMARK, 1000)
         return JSONResponse(
             {"benchmark": BENCHMARK, "audioSeconds": AUDIO_SECONDS, "runs": [public(r) for r in rows]},
             headers={"Cache-Control": "no-cache"},
