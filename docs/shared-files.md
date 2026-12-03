@@ -19,9 +19,11 @@ notifications: those stay in the sheet.
 Built on the `shared-files` branch: server (`server/shared_files.py`, migration
 0009), web app (`web/transcription/shared.js`, `admin.js`, the reader's sources),
 the Android app-link change (needs a Play release), and the hub's background lane
-(eliezer-status, branch `app-background-lane`, not deployed). Tested with
+(eliezer-status, branch `app-background-lane`, not deployed; eliezer-status
+mirrors eliezer's `status_site/`, so the change belongs upstream too). Tested with
 `server/tests/test_shared_files.py` (65 checks: the real server, Postgres, an S3
-server) and `server/tests/test_shared_merge.py` (27). The consent texts
+server), `server/tests/test_shared_hub.py` (8: through the real hub with that
+branch, fake edges and RunPod) and `server/tests/test_shared_merge.py` (27). The consent texts
 (`licenseText`, `sharedRights` in `strings.js`) are drafts for ivrit.ai to
 approve.
 
