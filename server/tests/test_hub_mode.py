@@ -7,6 +7,10 @@ a file goes upload -> transcode -> hub -> credit -> RunPod (by a signed link) ->
 Drive; the quota is the hub's; a second user's file waits for the one RunPod slot
 and shows its place; a server killed mid-job picks the job up again from RunPod
 without a second run; a file lost with its server fails cleanly and is refunded.
+Eliezer's edges (fake, speaking the hub's edge protocol): with edges taking files, a
+file runs on one instead of RunPod, fetched by its signed link, and lands in Drive
+with its speakers; too little speech for speakers on an edge still gives the words;
+a server killed while an edge runs its file finds the edge's task again.
 Folders in My files: made, nested, renamed, deleted; a file transcribed into one;
 moved between them; a readable copy beside each transcript, refreshed on edits; a
 folder that is not the user's refused; a job surviving a crash lands in its folder.
@@ -185,6 +189,61 @@ class RunPodHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+
+# --- a fake Eliezer edge with its own GPU: leases from the hub as the real one does
+# (whatsapp_bot.py --local --files), fetches the file by the link in its task, and
+# hands back what RunPod would have
+
+class FakeEdge:
+    def __init__(self, hub, name):
+        self.hub, self.name = hub, name
+        self.delay = 1.0
+        self.no_speakers = False
+        self.runs = 0
+        self.fetches = []
+        self.stopped = threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _post(self, path, body):
+        r = urllib.request.Request(self.hub + path, data=json.dumps(body).encode(), method="POST", headers={
+            "Content-Type": "application/json", "Authorization": "Bearer queue-token", "X-Instance-Id": self.name})
+        with urllib.request.urlopen(r, timeout=30) as resp:
+            return json.loads(resp.read())
+
+    def _loop(self):
+        while not self.stopped.is_set():
+            try:
+                task = self._post("/queue/lease", {"max": 1, "wait": 2, "files": "idle"}).get("task")
+                if task:
+                    self._run(task)
+            except Exception:
+                time.sleep(0.5)
+
+    def _run(self, task):
+        self.runs += 1
+        spec = task["spec"]
+        try:
+            with urllib.request.urlopen(spec["url"], timeout=10) as r:
+                size = len(r.read())
+            self.fetches.append((spec["url"], 200))
+        except urllib.error.HTTPError as e:
+            self.fetches.append((spec["url"], e.code))
+            self._post("/queue/task/done", {"handle": task["handle"], "error": f"download {e.code}"})
+            return
+        deadline = time.time() + self.delay
+        while time.time() < deadline:
+            self._post("/queue/task/progress", {"handle": task["handle"], "percent": 50, "stage": "Transcribing audio"})
+            time.sleep(min(1.0, max(0.0, deadline - time.time())))
+        if self.no_speakers and spec["diarize"]:
+            self._post("/queue/task/done", {"handle": task["handle"],
+                                            "error": "Diarization failed: No segments meet minimum duration for clustering"})
+            return
+        segment = {"text": f"תמלול בקצה של {size} בתים", "start": 0.0, "end": 2.0, "extra_data": {},
+                   "words": [{"word": "תמלול", "start": 0.0, "end": 1.0, "probability": 0.9}]}
+        if spec["diarize"]:
+            segment["speakers"] = ["SPEAKER_00"]
+        self._post("/queue/task/done", {"handle": task["handle"], "segments": [segment]})
 
 
 # --- helpers for the server's API
@@ -597,6 +656,57 @@ def main():
         busy = wait_until(lambda: (lambda e: e if e and e.get("status") in ("Ready", "Failed") else None)(
             entry_for(api, "eli@example.com", "busy.ogg")), 90)
         check("...while the job RunPod already had still finishes", busy and busy["status"] == "Ready", busy)
+
+        # --- Eliezer's edges: with two edges taking files (one kept for voice messages),
+        # a file goes to an edge, not RunPod, and lands in Drive with its speakers
+        hub_url = f"http://127.0.0.1:{hub_port}"
+        edges = [FakeEdge(hub_url, "gpu-a"), FakeEdge(hub_url, "gpu-b")]
+        edge_runs = lambda: sum(e.runs for e in edges)
+        edge_fetches = lambda: [f for e in edges for f in e.fetches]
+        time.sleep(1)
+        runs_before = rp.runs
+        status, events, raw = api.upload("gil@example.com", make_audio("edge.ogg", 25), "edge.ogg")
+        on_edge = wait_until(lambda: ready(api, "gil@example.com", "edge.ogg"), 60)
+        check("with edges taking files, a file is transcribed on an edge and listed as Ready",
+              on_edge and on_edge["status"] == "Ready" and edge_runs() == 1 and rp.runs == runs_before,
+              (on_edge, edge_runs(), rp.runs - runs_before))
+        check("...the edge fetching it by a signed link", edge_fetches() and edge_fetches()[0][1] == 200
+              and "?t=" in edge_fetches()[0][0], edge_fetches())
+        if on_edge:
+            saved = json.loads(gzip.decompress(open(os.path.join(data, "rt-gil", f"{on_edge['results_id']}.json.gz"), "rb").read()))
+            check("...its transcript in Drive, with its speakers",
+                  saved["results"][0]["text"].startswith("תמלול בקצה") and saved["results"][0].get("speakers") == ["SPEAKER_00"],
+                  saved["results"][:1])
+        pools = hubq.execute("SELECT count(*) FROM edge_tasks").fetchone()
+        check("...and the hub keeps nothing of it after", pools == (0,), pools)
+
+        # Too little speech for speakers, on an edge too: the words, without them.
+        for e in edges:
+            e.no_speakers = True
+        runs_before = edge_runs()
+        api.upload("gil@example.com", make_audio("hi.ogg", 3), "hi.ogg")
+        quiet = wait_until(lambda: ready(api, "gil@example.com", "hi.ogg"), 60)
+        for e in edges:
+            e.no_speakers = False
+        check("on an edge, a recording too short for speakers is still transcribed, without them",
+              quiet and quiet["status"] == "Ready" and edge_runs() == runs_before + 2, (quiet, edge_runs() - runs_before))
+
+        # The server dies while an edge runs its file: it finds the edge's task again.
+        for e in edges:
+            e.delay = 12.0
+        runs_before = edge_runs()
+        api.upload("hal@example.com", make_audio("edge-survivor.ogg", 20), "edge-survivor.ogg")
+        wait_until(lambda: hubq.execute("SELECT 1 FROM edge_tasks WHERE status = 'running'").fetchone(), 30)
+        app_process.send_signal(signal.SIGKILL)
+        app_process.wait()
+        app_process, api = start_app()
+        survived = wait_until(lambda: ready(api, "hal@example.com", "edge-survivor.ogg"), 90)
+        check("after a crash, a file an edge was running still finishes", survived and survived["status"] == "Ready",
+              survived)
+        check("...from the edge's run already under way (no second run)", edge_runs() == runs_before + 1,
+              (edge_runs(), runs_before))
+        for e in edges:
+            e.stopped.set()
     finally:
         if app_process:
             app_process.terminate()

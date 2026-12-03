@@ -722,7 +722,7 @@ transcription_progress = {}
 # Hub mode (hub.py): Eliezer's hub decides when each job runs, shared with its own
 # voice messages; this server keeps the files, sends each when granted a credit, and
 # saves the result to Drive. hub_jobs: jobs registered from this process (job_id ->
-# job_desc); hub_running: those it holds credits for (job_id -> {handle, runpod,
+# job_desc); hub_running: those it holds credits for (job_id -> {handle, pool, backend,
 # cancelled, task}). Both are rebuilt from the hub after a restart.
 HUB_MODE = hub.ENABLED and not in_local_mode
 # The ivrit.ai app's own site (app_site.py: web/, its config and sign-in sessions),
@@ -4805,7 +4805,7 @@ def clean_some_unicode_from_text(text):
 
 @app.get("/download/{job_id}")
 async def download_file(job_id: str, request: Request):
-    # In hub mode RunPod is given a link signed for the job; nobody else can fetch it.
+    # In hub mode RunPod (or an edge) is given a link signed for the job; nobody else can fetch it.
     if HUB_MODE and not hub.media_token_valid(job_id, request.query_params.get("t")):
         return JSONResponse({"error": "File not found"}, status_code=404)
     if job_id not in temp_files:
@@ -5125,10 +5125,17 @@ async def store_transcript(*, refresh_token, user_email, folder, job_id, filenam
     return results_id
 
 
+def media_url(job_id: str) -> str:
+    """Where RunPod (or an edge) fetches the job's file: /download, signed in hub mode."""
+    url = urljoin(os.environ["BASE_URL"], f"/download/{job_id}")
+    return url + "?t=" + hub.media_token(job_id) if HUB_MODE else url
+
+
 async def transcribe_job(job_desc, hub_entry=None):
     """Transcribe one job and save it to the user's Drive. In hub mode hub_entry is the
-    credit it runs under: the RunPod job id is recorded there (so a restarted server
-    can reattach), and the outcome is left in job_desc.outcome for the hub."""
+    credit it runs under: its pool says whether RunPod or Eliezer's edges run it, the
+    RunPod job id is recorded there (so a restarted server can reattach), and the
+    outcome is left in job_desc.outcome for the hub."""
     job_id = job_desc.id
     consumed_seconds = 0
     transcript_delivered = False
@@ -5222,6 +5229,18 @@ async def transcribe_job(job_desc, hub_entry=None):
                     yield segment
 
             segs = to_async_generator(diarized_segments)
+        elif hub_entry is not None and hub_entry["pool"] == hub.EDGES:
+            # Granted on Eliezer's own GPUs: an edge fetches the file and transcribes
+            # it as RunPod would.
+            selected_model = lang_cfg["ct2_model"]
+            log_message(f"{job_desc.user_email}: job {job_id} runs on Eliezer's edges, model {selected_model}")
+
+            def transcribe(diarize, attach):
+                spec = {"url": media_url(job_id), "model": selected_model, "engine": "stable-whisper", "diarize": diarize}
+                return hub.transcribe_on_edge(hub_entry, job_id, spec, attach=attach, on_progress=progress_callback)
+
+            segs = transcribe(diarize=True, attach=bool((hub_entry["backend"] or {}).get("edge")))
+            plain = lambda: transcribe(diarize=False, attach=False)
         else:
             # Use ct2_model for server/RunPod mode
             selected_model = lang_cfg["ct2_model"]
@@ -5252,19 +5271,16 @@ async def transcribe_job(job_desc, hub_entry=None):
                     # In dev mode, use the local file
                     return m.transcribe_async(path=temp_file_path, diarize=diarize, on_progress=progress_callback)
                 # In production mode, send file as URL
-                download_url = urljoin(os.environ["BASE_URL"], f"/download/{job_id}")
-                if HUB_MODE:
-                    download_url += "?t=" + hub.media_token(job_id)
-                return m.transcribe_async(url=download_url, diarize=diarize, on_progress=progress_callback)
+                return m.transcribe_async(url=media_url(job_id), diarize=diarize, on_progress=progress_callback)
 
             attach = None
             if hub_entry is not None:
-                previous = hub_entry.get("runpod") or {}
+                previous = hub_entry["backend"] or {}
                 if previous.get("job") and previous.get("endpoint") == endpoint_id:
                     attach = previous["job"]
 
                 def submitted(runpod_job_id, runpod_endpoint_id):
-                    hub_entry["runpod"] = {"job": runpod_job_id, "endpoint": runpod_endpoint_id}
+                    hub_entry["backend"] = {"job": runpod_job_id, "endpoint": runpod_endpoint_id}
                     # Tell the hub now, not at the next heartbeat: from here on a
                     # restart must reattach rather than need the file again.
                     hub_entry["report"].set()
@@ -5577,8 +5593,8 @@ async def start_granted(grant: dict):
         logger.error("Granted job %s cannot be run here (no Drive grant or RunPod key); failing it", job_id)
         await hub.client.done(grant["handle"], "failed", error="lost")
         return
-    entry = {"handle": grant["handle"], "runpod": grant.get("backend_ref"), "cancelled": False, "task": None,
-             "report": asyncio.Event()}
+    entry = {"handle": grant["handle"], "pool": grant.get("pool"), "backend": grant.get("backend_ref"),
+             "cancelled": False, "task": None, "report": asyncio.Event()}
     hub_running[job_id] = entry
     entry["task"] = asyncio.create_task(run_granted(job_desc, entry))
 
@@ -5622,9 +5638,9 @@ async def run_granted(job_desc, entry: dict):
     heartbeat = asyncio.create_task(credit_heartbeat(job_desc, entry))
     outcome = ("failed", "failed")
     try:
-        if not entry["runpod"] and job_id not in temp_files:
-            # The file was kept by a server since replaced (a deploy), and RunPod
-            # never had it: the user has to send it again.
+        if not entry["backend"] and job_id not in temp_files:
+            # The file was kept by a server since replaced (a deploy), and neither
+            # RunPod nor an edge had it: the user has to send it again.
             log_message(f"{job_desc.user_email}: file for job {job_id} is gone; failing it")
             await record_unfinished_job(job_desc, "failed")
             await notify_job_finished(job_desc, "failed", None)
@@ -5668,7 +5684,7 @@ async def credit_heartbeat(job_desc, entry: dict):
         try:
             answer = await hub.client.progress(
                 entry["handle"], stage=progress.get("description") or "transcribing",
-                percent=percent, eta_s=eta, backend_ref=entry["runpod"],
+                percent=percent, eta_s=eta, backend_ref=entry["backend"],
             )
         except Exception as e:
             logger.warning("Heartbeat for job %s failed: %r", job_desc.id, e)
@@ -5680,7 +5696,8 @@ async def credit_heartbeat(job_desc, entry: dict):
         if answer.get("cancel"):
             log_message(f"{job_desc.user_email}: job {job_desc.id} cancelled")
             entry["cancelled"] = True
-            runpod = entry.get("runpod") or {}
+            # An edge's task runs to completion; its result is simply not collected.
+            runpod = entry["backend"] or {}
             if runpod.get("job"):
                 api_key = job_desc.runpod_token or os.environ.get("RUNPOD_API_KEY", "")
                 await hub.cancel_runpod(api_key, runpod["endpoint"], runpod["job"])

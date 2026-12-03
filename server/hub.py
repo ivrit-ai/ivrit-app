@@ -5,8 +5,9 @@ files, so neither decides alone when a file goes to the GPUs. Instead the hub ha
 out credits (status_site/credits.py in the eliezer repo): this server registers each
 transcoded file there and keeps the file; the hub grants a credit when a slot is
 free, in a fair order across everyone; this server then sends the file to RunPod
-(by a signed link to /download), reports progress while it runs, and returns the
-credit with the outcome. Quota is the hub's too: it charges a job when registered
+(by a signed link to /download), or, when the credit is from the hub's own GPUs (the
+"edges" pool), hands it to the hub for an edge to fetch and transcribe the same way;
+it reports progress while it runs, and returns the credit with the outcome. Quota is the hub's too: it charges a job when registered
 and refunds it if the job ends with no transcript.
 
 On by setting HUB_URL and APP_SERVER_TOKEN; without them (local mode, development)
@@ -30,6 +31,9 @@ from ivrit.types import Segment
 logger = logging.getLogger("transcribe_service.hub")
 
 HUB_URL = os.environ.get("HUB_URL", "").rstrip("/")
+# The pool of credits whose files Eliezer's edges transcribe (edge_files.py in the
+# eliezer repo).
+EDGES = "edges"
 APP_SERVER_TOKEN = os.environ.get("APP_SERVER_TOKEN", "")
 ENABLED = bool(HUB_URL and APP_SERVER_TOKEN)
 INSTANCE = os.environ.get("XHOSTD_INSTANCE_ID") or socket.gethostname()
@@ -137,6 +141,22 @@ class HubClient:
         _, body = await self._call("GET", "/credits/quota", params={"owner": owner})
         return body
 
+    async def submit_task(self, handle, spec):
+        """Have an edge transcribe the job of this (edges) credit: spec is what RunPod
+        would be sent - url, model, engine, diarize."""
+        await self._call("POST", "/credits/task", json={"handle": handle, "spec": spec})
+
+    async def task(self, job_id):
+        """The job's edge task - {status, attempts, progress?, error?, segments?} - or
+        None if it has none."""
+        try:
+            _, body = await self._call("GET", f"/credits/task/{job_id}", timeout=120)
+        except HubError as e:
+            if e.status == 404:
+                return None
+            raise
+        return body
+
     async def status(self):
         _, body = await self._call("GET", "/credits/status")
         return body
@@ -203,7 +223,32 @@ async def cancel_runpod(api_key, endpoint_id, runpod_job_id):
         logger.warning("cancelling RunPod job %s failed: %s", runpod_job_id, e)
 
 
-# --- signed links to the media, for RunPod
+# --- Eliezer's edges
+
+async def transcribe_on_edge(entry, job_id, spec, *, attach, on_progress, poll_seconds=3):
+    """The segments of a job an edge transcribes, as RunPod would send them: handed to
+    the hub under the job's credit (entry["handle"]), or, with attach, the task handed
+    over before this server restarted, if the hub still has it; then polled until done."""
+    task = await client.task(job_id) if attach else None
+    if task is None or task["status"] == "failed":
+        await client.submit_task(entry["handle"], spec)
+    while True:
+        task = await client.task(job_id)
+        if task is None:
+            raise Exception("edge task gone")
+        if task["status"] == "done":
+            for element in task.get("segments") or []:
+                yield Segment(**element)
+            return
+        if task["status"] == "failed":
+            raise Exception(f"edge task failed: {task.get('error')}")
+        progress = task.get("progress") or {}
+        if progress.get("percent") is not None:
+            on_progress({"step_fraction": progress["percent"] / 100, "description": progress.get("stage") or ""})
+        await asyncio.sleep(poll_seconds)
+
+
+# --- signed links to the media, for RunPod and the edges
 
 def _media_key() -> bytes:
     secret = os.environ.get("MEDIA_LINK_KEY") or os.environ.get("SESSION_ENCRYPTION_KEY") or ""
