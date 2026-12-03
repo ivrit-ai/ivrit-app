@@ -125,7 +125,8 @@ function resampled(pcm, rate) {
 // One file at a time: each worker loads the model on the GPU.
 let turn = Promise.resolve();
 
-// {segments (with words and speakers), duration, engine}, as local.transcribe, with
+// {segments (with words and speakers), duration, engine, stages (download, load,
+// transcribe: seconds; the Lab's speed test)}, as local.transcribe, with
 // the stages of its onProgress: "checking" (the first time), "downloading" (the
 // first time), "preparing", "transcribing", "speakers". Unavailable when the GPU
 // fails its check or the run.
@@ -151,7 +152,7 @@ async function transcribeNow(file, { onProgress = () => {}, signal } = {}) {
   try {
     const done = await ask({ type: "run", pcm: audio, gpu: true, beams: 5 }, [audio.buffer], ({ phase, fraction }) =>
       onProgress({ stage: STAGES[phase] || "preparing", fraction: fraction ?? 0 }), signal);
-    return { segments: done.segments, duration, engine: ENGINE };
+    return { segments: done.segments, duration, engine: ENGINE, stages: done.stages };
   } catch (err) {
     if (err?.name === "AbortError" || /download/.test(err?.message || "")) throw err;
     // The GPU failed it: the small model from now on, here.

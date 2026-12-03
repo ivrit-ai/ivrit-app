@@ -51,6 +51,8 @@ function nativePlugin(name) {
   );
 }
 
+// A phone's browser: the speed test and Turbo are the app's there.
+const phoneBrowser = !inShell && (navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/.test(navigator.userAgent));
 const shell = inShell
   ? { ivrit: nativePlugin("IvritNative"), app: nativePlugin("App"), browser: nativePlugin("Browser"), systemBars: nativePlugin("SystemBars") }
   : null;
@@ -1758,8 +1760,9 @@ const transcriptionHost = {
   // Whether what this device transcribes comes with speakers (above), for the texts
   // that say what transcribing here gives.
   deviceSpeakers: () => deviceSpeakers,
-  // The phone's speed test (the Lab's), on phones that run Turbo for it only too.
-  canBenchmark: () => Boolean(shell && nativeStatus?.features?.includes("benchmark")),
+  // The speed test (the Lab's): on phones that run Turbo, for it only too; in a
+  // computer's browser that runs Turbo on its GPU (onDeviceModel).
+  canBenchmark: () => (shell ? Boolean(nativeStatus?.features?.includes("benchmark")) : deviceSpeakers && !phoneBrowser),
   canOpenAppSettings: () => Boolean(shell && nativeStatus?.features?.includes("appSettings")),
   openAppSettings: () => shell?.ivrit.openAppSettings().catch(() => {}),
 };

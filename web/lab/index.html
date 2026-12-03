@@ -28,7 +28,7 @@
     <main class="lab">
       <p><a href="/">→ חזרה לאפליקציה</a></p>
       <h1>מעבדה: תמלול במכשיר</h1>
-      <p>מה המכשיר הזה, ובאפליקציה לאנדרואיד: כמה מהר הטלפון מתמלל בעצמו, עם מודל ה-Turbo של ivrit.ai. התוצאות נשלחות אלינו אוטומטית.</p>
+      <p>מה המכשיר הזה, וכמה מהר הוא מתמלל בעצמו עם מודל ה-Turbo של ivrit.ai: טלפון באפליקציה, מחשב בדפדפן. התוצאות נשלחות אלינו אוטומטית.</p>
 
       <!-- The app's benchmark (Benchmark.java): shown only in the app, on phones that
            run Turbo; its result goes to /bench/ (server/bench.py). -->
@@ -40,13 +40,27 @@
         <div id="bench-result"></div>
         <div id="bench-actions" class="tests" hidden>
           <button id="bench-share" class="btn primary" type="button">שיתוף התוצאה</button>
-          <a class="btn" href="/bench/">הטלפונים המהירים</a>
+          <a class="btn" href="/bench/">המכשירים המהירים</a>
         </div>
       </section>
 
-      <h2>הטלפונים המהירים</h2>
-      <p>תוצאות בדיקת המהירות מכל הטלפונים שנבדקו.</p>
-      <div class="tests"><a class="btn" href="/bench/">לטבלת הטלפונים</a></div>
+      <!-- The same test on a computer, in the browser (Turbo on its GPU, WebGPU): shown
+           in a browser on a computer; why not, where the browser cannot run it. -->
+      <section id="computer-bench" hidden>
+        <h2>בדיקת מהירות למחשב</h2>
+        <p>מתמללים 5 דקות של עברית (ראיון, שני דוברים) עם מודל ה-Turbo על המעבד הגרפי של המחשב, בדיוק כמו תמלול במכשיר באתר, ומודדים כמה זמן זה לוקח וכמה מדויק התמלול. בפעם הראשונה מורידים את המודל (897MB; עדיף ב-Wi-Fi) ובודקים את המעבד הגרפי, וזה לוקח יותר זמן. כדאי להשאיר את הלשונית פתוחה עד הסוף.</p>
+        <div class="tests"><button id="web-start" class="btn primary" type="button">התחלת הבדיקה</button></div>
+        <div id="web-status" class="verdict" hidden></div>
+        <div id="web-result"></div>
+        <div id="web-actions" class="tests" hidden>
+          <button id="web-share" class="btn primary" type="button">שיתוף התוצאה</button>
+          <a class="btn" href="/bench/">המכשירים המהירים</a>
+        </div>
+      </section>
+
+      <h2>המכשירים המהירים</h2>
+      <p>תוצאות בדיקת המהירות מכל הטלפונים והמחשבים שנבדקו.</p>
+      <div class="tests"><a class="btn" href="/bench/">לטבלת המכשירים</a></div>
 
       <h2>המכשיר</h2>
       <dl id="facts" class="facts"></dl>
@@ -230,6 +244,132 @@
         });
         $("bench-share").addEventListener("click", () => {
           if (shared) native("shareText", { title: "בדיקת מהירות · ivrit.ai", text: `${shared.text}\n${shared.url}` }).catch(() => {});
+        });
+      }
+    </script>
+    <script type="module">
+      // The speed test on a computer, in the browser: the five minutes through Turbo on
+      // its GPU as "on device" transcribes them (transcription/local/turbo.js: the GPU
+      // checked first), posted to /bench/results as a phone's are (unverified: nothing
+      // like Play vouches for a browser). Phones run theirs in the app (above).
+      import { card, clock, speed, STYLE } from "/bench/card.js";
+      import * as turbo from "/transcription/local/turbo.js";
+      const inApp = Boolean(window.Capacitor?.isNativePlatform?.());
+      const phone = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/.test(navigator.userAgent);
+      if (!inApp && !phone) {
+        document.head.append(Object.assign(document.createElement("style"), { textContent: STYLE }));
+        const $ = (id) => document.getElementById(id);
+        const BENCH = "https://huggingface.co/datasets/ivrit-ai/turbo-benchmark/resolve/bff424b6022e859d5e67bb9009268b3611fdcaa5/benchmark-he.flac";
+        const PHASES = {
+          fetching: "מוריד את ההקלטה", queued: "ממתין", decoding: "קורא את ההקלטה", checking: "בודק את המעבד הגרפי",
+          downloading: "מוריד את המודל", preparing: "טוען את המודל", transcribing: "מתמלל", speakers: "מזהה דוברים",
+        };
+        const status = (text) => {
+          $("web-status").hidden = false;
+          $("web-status").textContent = text;
+        };
+        $("computer-bench").hidden = false;
+        // Settings' "speed test for this computer" comes straight here.
+        if (location.hash === "#computer-bench") $("computer-bench").scrollIntoView();
+
+        // What the browser and GPU are, as the boards name the device: "Microsoft Edge 157", "intel gen-12lp".
+        const jspi = typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+        const adapter = await navigator.gpu?.requestAdapter?.({ powerPreference: "high-performance" }).catch(() => null);
+        const info = adapter?.info || {};
+        const gpu = [info.vendor, info.architecture, info.description].filter(Boolean).join(" ") || "WebGPU";
+        const brand = navigator.userAgentData?.brands?.find((b) => !/Not|Chromium/.test(b.brand));
+        const browser = brand ? `${brand.brand} ${brand.version}` : navigator.userAgent.match(/(Firefox|Safari|Chrome)\/[\d.]+/)?.[0]?.replace("/", " ") || "Browser";
+        const why = !adapter
+          ? "אין כאן WebGPU. נסו Chrome או Edge עדכניים, או Safari במק עדכני."
+          : !jspi
+            ? "הדפדפן הזה עוד לא תומך ב-JSPI, שהמודל צריך. נסו Chrome או Edge עדכניים."
+            : !adapter.features.has("shader-f16")
+              ? "המעבד הגרפי כאן לא תומך ב-f16, שהמודל צריך."
+              : navigator.deviceMemory && navigator.deviceMemory < 8
+                ? "למחשב הזה פחות מ-8GB זיכרון, ומודל ה-Turbo צריך יותר."
+                : !(await turbo.available())
+                  ? "המעבד הגרפי של המחשב הזה לא עבר את בדיקת התקינות של המודל."
+                  : null;
+        if (why) {
+          $("web-start").disabled = true;
+          status(why);
+        }
+
+        // The clock ticks every second; a phase's percentage only rises.
+        let since = 0;
+        let shown = null;
+        let ticker = null;
+        const render = () => {
+          if (!shown) return;
+          const percent = shown.fraction ? ` · ${Math.round(shown.fraction * 100)}%` : "";
+          status(`${PHASES[shown.stage] || "מכין"}${percent} · ${clock((Date.now() - since) / 1000)}`);
+        };
+        const progress = ({ stage, fraction }) => {
+          shown = { stage, fraction: shown?.stage === stage ? Math.max(shown.fraction || 0, fraction || 0) : fraction };
+          render();
+          ticker ??= setInterval(render, 1000);
+        };
+        // The screen kept on while it runs (a laptop may sleep), again when the tab comes back.
+        let busy = false;
+        const keepAwake = () => busy && document.visibilityState === "visible" && navigator.wakeLock?.request("screen").catch(() => null);
+        document.addEventListener("visibilitychange", keepAwake);
+
+        let shared = null;
+        $("web-start").addEventListener("click", async () => {
+          $("web-start").disabled = true;
+          $("web-result").innerHTML = "";
+          $("web-actions").hidden = true;
+          busy = true;
+          keepAwake();
+          since = Date.now();
+          progress({ stage: "fetching", fraction: 0 });
+          try {
+            const audio = await fetch(BENCH).then((r) => (r.ok ? r.blob() : Promise.reject(new Error("download"))));
+            const done = await turbo.transcribe(new File([audio], "benchmark-he.flac", { type: "audio/flac" }), { onProgress: progress });
+            clearInterval(ticker);
+            ticker = null;
+            status("שולח את התוצאה…");
+            const run = {
+              benchmark: "benchmark-he",
+              seconds: done.stages.load + done.stages.transcribe,
+              audioSeconds: done.duration,
+              transcript: done.segments.map((s) => s.text).join(" "),
+              device: { manufacturer: browser, model: gpu, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory ?? null },
+              engine: done.engine,
+              app: "web",
+              run: { processor: "gpu", backend: "WebGPU", chose: "web", gpu, beams: 5, threads: 1, decoderCpu: false },
+              stages: done.stages,
+              segments: done.segments.length,
+              speakersFound: new Set(done.segments.flatMap((s) => s.speakers || [])).size,
+            };
+            const r = await fetch("/bench/results", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ result: JSON.stringify(run), integrity: null }) });
+            const scored = await r.json().catch(() => ({}));
+            if (!r.ok) throw Object.assign(new Error("save"), { run });
+            const url = `${location.origin}/bench/?id=${scored.id}`;
+            Object.assign(run, { wer: scored.wer, verified: false });
+            shared = { url, text: `ivrit.ai במחשב שלי: 5 דקות של עברית תומללו ב-${clock(run.seconds)} (פי ${speed(run).toFixed(2)} ממהירות הדיבור), דיוק ${((1 - run.wer) * 100).toFixed(1)}%.` };
+            $("web-result").innerHTML = card(run, url);
+            $("web-actions").hidden = false;
+            $("web-status").hidden = true;
+          } catch (e) {
+            clearInterval(ticker);
+            ticker = null;
+            if (e?.run) {
+              $("web-result").innerHTML = card(e.run, null);
+              status("לא הצלחנו לשמור את התוצאה בשרת.");
+            } else if (e instanceof turbo.Unavailable) status("המעבד הגרפי של המחשב הזה לא עבר את בדיקת התקינות של המודל.");
+            else if (/download/.test(e?.message || "")) status("ההורדה נקטעה. לחיצה נוספת תמשיך מאיפה שעצרה.");
+            else status("הבדיקה נכשלה. אפשר לנסות שוב.");
+          }
+          busy = false;
+          shown = null;
+          $("web-start").disabled = false;
+        });
+        $("web-share").addEventListener("click", async () => {
+          if (!shared) return;
+          if (navigator.share) return navigator.share({ title: "בדיקת מהירות · ivrit.ai", text: shared.text, url: shared.url }).catch(() => {});
+          await navigator.clipboard?.writeText(`${shared.text}\n${shared.url}`).catch(() => {});
+          status("הקישור הועתק.");
         });
       }
     </script>

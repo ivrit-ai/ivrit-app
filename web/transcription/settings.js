@@ -166,11 +166,13 @@ async function phoneModel(host, onModel) {
   ]);
 }
 
-// How fast this phone transcribes, and how it does among others: on phones that run
-// Turbo for the speed test only too (not a Galaxy S23 or later).
+// How fast this phone (or computer, in its browser) transcribes, and how it does
+// among others: on phones that run Turbo for the speed test only too (not a Galaxy
+// S23 or later), and in a browser that runs Turbo on its GPU.
 function benchmarkLinks({ el }) {
+  const computer = !self.Capacitor?.isNativePlatform?.();
   return el("div", { class: "row" }, [
-    el("a", { class: "btn", href: "/lab/#phone-bench", text: tr("phoneBenchmark") }),
-    el("a", { class: "btn quiet", href: "/bench/", text: tr("phoneLeaderboard") }),
+    el("a", { class: "btn", href: computer ? "/lab/#computer-bench" : "/lab/#phone-bench", text: tr(computer ? "computerBenchmark" : "phoneBenchmark") }),
+    el("a", { class: "btn quiet", href: "/bench/", text: tr("devicesLeaderboard") }),
   ]);
 }
