@@ -184,6 +184,11 @@ def install_routes(app: FastAPI, google_client_id: Optional[str]):
         except Exception:
             return JSONResponse({"error": "invalid_session"}, status_code=401)
 
+    # A shared file's link (shared_files.py): the app itself, which opens the file.
+    @app.get("/s/{code}", include_in_schema=False)
+    async def shared_link(code: str):
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
     @app.get("/privacy", include_in_schema=False)
     async def privacy():
         return FileResponse(WEB_DIR / "privacy.html", headers={"Cache-Control": "no-cache"})

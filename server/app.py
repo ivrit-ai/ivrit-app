@@ -90,6 +90,7 @@ import search_index
 import hub
 import app_site
 import bench
+import shared_files
 
 # Parse CLI arguments for configuration
 parser = argparse.ArgumentParser(description='Transcription service with rate limiting')
@@ -846,6 +847,9 @@ UPLOAD_ID = re.compile(r"^[A-Za-z0-9_.:-]{8,100}$")
 UPLOAD_ID_TTL_SECONDS = 24 * 3600
 recent_uploads: Dict[Tuple[str, str], Tuple[str, float]] = {}
 job_upload_ids: Dict[str, str] = {}
+# Uploads shared with ivrit.ai (shared_files.py), until queued: when the uploader
+# confirmed their right to share the audio.
+job_shared: Dict[str, int] = {}
 
 
 async def earlier_upload(user_email: str, upload_id: str) -> Optional[str]:
@@ -1456,9 +1460,12 @@ async def active_transcriptions(user_email: str) -> int:
     return len(user_jobs.get(user_email, set()))
 
 
-async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio):
+async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio,
+                        shared_id):
     """queue_job in hub mode: register the job with the hub, which charges the quota
-    and decides when it runs."""
+    and decides when it runs. A shared file's job (shared_id) is the uploader's in a
+    name of its own, charged nothing there (its hours are the uploader's balance), and
+    in the background: on Eliezer's edges, when no one's own file waits."""
     def build_error(error_key, *, status_code=400, i18n_vars=None):
         payload = {"error": error_key, "i18n_key": error_key, "status_code": status_code}
         if i18n_vars:
@@ -1478,9 +1485,15 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
         "origin": job_origins.get(job_id),
         "upload_id": job_upload_ids.get(job_id),
     }
-    await remember_drive_grant(user_email, refresh_token)
+    if shared_id:
+        spec["shared_id"] = shared_id
+        owner = hub.shared_owner_of(user_email)
+    else:
+        owner = hub.owner_of(user_email)
+        await remember_drive_grant(user_email, refresh_token)
     try:
-        view = await hub.client.register(job_id, hub.owner_of(user_email), duration, byok=byok, spec=spec)
+        view = await hub.client.register(job_id, owner, duration, byok=byok, charge=not byok and not shared_id,
+                                         background=bool(shared_id), spec=spec)
     except hub.HubError as e:
         if e.status == 402:
             await db.incr_stat("quota_denied", 1)
@@ -1499,9 +1512,10 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
         qtime=time.time(), utime=time.time(), id=job_id, filename=filename, user_email=user_email,
         duration=duration, runpod_token=runpod_token, uses_custom_runpod=byok, language=language,
         refresh_token=refresh_token, save_audio=save_audio, job_type=job_type, folder=job_folders.get(job_id),
-        origin=job_origins.get(job_id),
+        origin=job_origins.get(job_id), shared_id=shared_id,
     )
-    user_jobs.setdefault(user_email, set()).add(job_id)
+    if not shared_id:
+        user_jobs.setdefault(user_email, set()).add(job_id)
     queue_depth = max(0, (view.get("position") or 1) - 1)
     capture_event(job_id, "job-queued", {"user": user_email, "queue-depth": queue_depth, "job-type": job_type, "custom-runpod": byok})
     log_message(f"{user_email}: Job registered with the hub: {job_id}, position {view.get('position')}, job type: {job_type}")
@@ -1516,6 +1530,30 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
 
 
 async def queue_job(job_id, user_email, filename, duration, runpod_token="", language="he", refresh_token: Optional[str] = None, save_audio: bool = False):
+    """A transcoded file into the transcription queue. A shared file's (shared_files.py)
+    is checked and charged to its uploader's balance first, and recorded once it is
+    queued (so a file that never made it leaves no record behind)."""
+    rights_confirmed_at = job_shared.pop(job_id, None)
+    if rights_confirmed_at is None:
+        return await enqueue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token,
+                                 save_audio, None)
+    prepared, shared_id = await shared_files.prepare_job(
+        db, email=user_email, duration=duration, audio_path=temp_files[job_id])
+    if not prepared:
+        return False, shared_id
+    queued, info = await enqueue_job(job_id, user_email, filename, duration, "", language, None, True, shared_id)
+    if not queued:
+        await shared_files.abandon_job(db, shared_id=shared_id, email=user_email, duration=duration)
+        return False, info
+    info["shared_code"] = await shared_files.commit_job(
+        db, shared_id=shared_id, email=user_email, filename=filename, language=language, duration=duration,
+        rights_confirmed_at=rights_confirmed_at)
+    log_message(f"{user_email}: shared file {shared_id} queued as job {job_id}")
+    return True, info
+
+
+async def enqueue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio,
+                      shared_id):
     # Try to add the job to the queue
     log_message(f"{user_email}: Queuing job {job_id}...")
 
@@ -1533,7 +1571,8 @@ async def queue_job(job_id, user_email, filename, duration, runpod_token="", lan
     else:
         user_batch_limit = free_batch_limit()
 
-    active_count = await active_transcriptions(user_email)
+    # A shared file's limit is its uploader's balance, not the batch of their own files.
+    active_count = 0 if shared_id else await active_transcriptions(user_email)
     if active_count >= user_batch_limit:
         return build_error("errorBatchLimitReached", status_code=400)
 
@@ -1550,11 +1589,13 @@ async def queue_job(job_id, user_email, filename, duration, runpod_token="", lan
         )
 
     if HUB_MODE:
-        return await hub_queue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio)
+        return await hub_queue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio,
+                                   shared_id)
 
-    # Check rate limits only if not using custom RunPod credentials
+    # Check rate limits only if not using custom RunPod credentials (or for a shared
+    # file, charged to its uploader's balance already)
     custom_runpod_credentials = bool(runpod_token)
-    if not custom_runpod_credentials:
+    if not custom_runpod_credentials and not shared_id:
         user_bucket = await get_user_quota(user_email)
         eta_seconds = user_bucket.eta_to_credits(duration)
         
@@ -1589,6 +1630,7 @@ async def queue_job(job_id, user_email, filename, duration, runpod_token="", lan
         job_desc.save_audio = save_audio
         job_desc.folder = job_folders.get(job_id)
         job_desc.origin = job_origins.get(job_id)
+        job_desc.shared_id = shared_id
 
         # Determine queue type based on job characteristics
         if job_desc.uses_custom_runpod or in_local_mode:
@@ -1616,7 +1658,8 @@ async def queue_job(job_id, user_email, filename, duration, runpod_token="", lan
             time_ahead_str = str(timedelta(seconds=int(time_ahead_seconds)))
 
             # Add job to user's active jobs
-            user_jobs.setdefault(user_email, set()).add(job_id)
+            if not shared_id:
+                user_jobs.setdefault(user_email, set()).add(job_id)
 
             capture_event(job_id, "job-queued", {"user": user_email, "queue-depth": queue_depth, "job-type": job_type, "custom-runpod": job_desc.uses_custom_runpod})
 
@@ -1755,7 +1798,7 @@ async def get_toc(request: Request, folder: Optional[str] = None):
         async with queue_locks[queue_type]:
             # Check queued jobs
             for job_desc in list(queues[queue_type].queue):
-                if job_desc.user_email == user_email and job_desc.get("folder") == folder:
+                if job_desc.user_email == user_email and job_desc.get("folder") == folder and not job_desc.get("shared_id"):
                     # Calculate ETA for queued jobs (only for non-private queues)
                     eta_seconds = None
                     if queue_type != PRIVATE:
@@ -1798,7 +1841,7 @@ async def get_toc(request: Request, folder: Optional[str] = None):
             
             # Check running jobs
             for job_id, job_desc in running_jobs[queue_type].items():
-                if job_desc.user_email == user_email and job_desc.get("folder") == folder:
+                if job_desc.user_email == user_email and job_desc.get("folder") == folder and not job_desc.get("shared_id"):
                     # Calculate ETA for running jobs (only for non-private queues)
                     eta_seconds = None
                     if queue_type != PRIVATE:
@@ -3992,9 +4035,13 @@ async def upload_file(
     folder: Optional[str] = Form(None),
     origin: Optional[str] = Form(None),
     upload_id: Optional[str] = Form(None),
+    shared: Optional[str] = Form(None),
+    rights_confirmed: Optional[str] = Form(None),
 ):
     job_id = str(uuid.uuid4())
     user_email = get_user_email(request)
+    # Shared with ivrit.ai (shared_files.py): kept in its storage, not the user's Drive.
+    is_shared = str(shared).lower() == "true"
     
     log_message(f"{user_email}: Upload request started - job_id={job_id}, filename={file.filename if file else 'None'}, language={language}, save_audio={save_audio}")
 
@@ -4045,6 +4092,14 @@ async def upload_file(
         log_message(f"{user_email}: Watched upload refused: the saved RunPod key cannot be read (job_id={job_id})")
         return JSONResponse({"error": "errorRunpodKeyUnreadable", "i18n_key": "errorRunpodKeyUnreadable"}, status_code=503)
 
+    if is_shared:
+        refused = await shared_files.upload_refusal(db, user_email, str(rights_confirmed).lower() == "true")
+        if refused:
+            log_message(f"{user_email}: Shared upload refused (job_id={job_id})")
+            return refused
+        # A shared file's audio is always kept: it is what volunteers listen to.
+        save_audio = "true"
+
     log_message(f"{user_email}: Validating upload metadata (job_id={job_id}, content_length={content_length})")
     metadata, error_response = await validate_upload_request_metadata(
         request,
@@ -4053,18 +4108,22 @@ async def upload_file(
         save_audio=save_audio,
         file_size=content_length,
         refresh_token=refresh_token,
+        shared=is_shared,
     )
     if error_response:
         log_message(f"{user_email}: Upload validation failed (job_id={job_id})")
         return error_response
 
-    # Where the finished transcript goes: a My files folder, or the top folder.
-    try:
-        destination = await resolve_folder(get_user_identifier(refresh_token, user_email), folder)
-    except FolderNotFound:
-        return folder_not_found_response()
-    if destination:
-        job_folders[job_id] = destination
+    if is_shared:
+        job_shared[job_id] = int(time.time())
+    else:
+        # Where the finished transcript goes: a My files folder, or the top folder.
+        try:
+            destination = await resolve_folder(get_user_identifier(refresh_token, user_email), folder)
+        except FolderNotFound:
+            return folder_not_found_response()
+        if destination:
+            job_folders[job_id] = destination
     if origin in UPLOAD_ORIGINS:
         job_origins[job_id] = origin
     if upload_id and UPLOAD_ID.match(upload_id):
@@ -4075,7 +4134,8 @@ async def upload_file(
     log_message(f"{user_email}: Upload metadata validated successfully (job_id={job_id})")
 
     lang_cfg = metadata["lang_cfg"]
-    runpod_token = metadata["normalized_runpod_token"]
+    # A shared file runs on ivrit.ai's GPUs, never on the uploader's own RunPod key.
+    runpod_token = "" if is_shared else metadata["normalized_runpod_token"]
     has_private_credentials = metadata["has_private_credentials"]
     max_file_size = metadata["max_file_size"]
     max_file_size_text = metadata["max_file_size_text"]
@@ -4263,6 +4323,7 @@ async def upload_youtube(request: Request):
         save_audio=save_audio,
         file_size=None,
         refresh_token=refresh_token,
+        shared=False,
     )
     if error_response:
         return error_response
@@ -4546,6 +4607,8 @@ async def handle_transcoding(job_id: str):
                     "job_type": queue_info.get("job_type"),
                 },
             )
+            if queue_info.get("shared_code"):
+                await emit_upload_event(job_id, "shared", {"code": queue_info["shared_code"]})
             await emit_upload_event(
                 job_id,
                 "transcoding_complete",
@@ -4587,6 +4650,7 @@ def cleanup_temp_file(job_id):
     job_folders.pop(job_id, None)
     job_origins.pop(job_id, None)
     job_upload_ids.pop(job_id, None)
+    job_shared.pop(job_id, None)
     if job_id in temp_files:
         temp_file_path = temp_files[job_id]
         try:
@@ -4605,7 +4669,11 @@ async def validate_upload_request_metadata(
     save_audio: Optional[str],
     file_size: Optional[int],
     refresh_token: Optional[str],
+    shared: bool,
 ) -> tuple[Optional[dict], Optional[JSONResponse]]:
+    """Whether this upload may go ahead. A shared file (shared_files.py) goes to
+    ivrit.ai's storage, so the checks of the user's own Drive, own files and own
+    choices do not apply to it; shared_files.upload_refusal checks its own."""
     if in_hiatus_mode:
         return None, JSONResponse({"error": "errorServiceUnavailable", "i18n_key": "errorServiceUnavailable"}, status_code=503)
 
@@ -4613,11 +4681,12 @@ async def validate_upload_request_metadata(
         return None, JSONResponse({"error": "errorUserEmailNotFound", "i18n_key": "errorUserEmailNotFound"}, status_code=401)
 
     # The user chose to transcribe on their own devices only: their audio is not
-    # transcribed here, whatever a client asks.
-    if await db.get_local_only(user_email):
+    # transcribed here, whatever a client asks (except what they share with ivrit.ai).
+    if not shared and await db.get_local_only(user_email):
         return None, JSONResponse({"error": "errorLocalOnly", "i18n_key": "errorLocalOnly"}, status_code=403)
 
-    normalized_runpod_token = get_session_runpod_token(request)
+    # A shared file runs on ivrit.ai's GPUs, whatever key the uploader has of their own.
+    normalized_runpod_token = "" if shared else get_session_runpod_token(request)
     has_private_credentials = bool(normalized_runpod_token)
 
     # Determine batch limit for this user
@@ -4645,7 +4714,7 @@ async def validate_upload_request_metadata(
                 transcoding_count += 1
 
     total_active = active_job_count + transcoding_count
-    if total_active >= user_batch_limit:
+    if not shared and total_active >= user_batch_limit:
         return None, JSONResponse({"error": "errorBatchLimitReached", "i18n_key": "errorBatchLimitReached"}, status_code=400)
 
     # Reached from /upload/precheck too, so the client learns the server is busy
@@ -4662,32 +4731,33 @@ async def validate_upload_request_metadata(
     if save_audio is None:
         return None, JSONResponse({"error": "errorMissingSaveAudio", "i18n_key": "errorMissingSaveAudio"}, status_code=400)
 
-    if not in_local_mode and not refresh_token:
-        return None, JSONResponse({"error": "errorDriveNotConnected", "i18n_key": "errorDriveNotConnected"}, status_code=401)
+    if not shared:
+        if not in_local_mode and not refresh_token:
+            return None, JSONResponse({"error": "errorDriveNotConnected", "i18n_key": "errorDriveNotConnected"}, status_code=401)
 
-    try:
-        user_identifier = get_user_identifier(refresh_token=refresh_token, user_email=user_email)
-        folder_id = await file_storage_backend.ensure_folder(user_identifier)
-    except GoogleDriveError as exc:
-        error_text = str(exc).lower()
-        if "access_token_scope_insufficient" in error_text or "insufficientpermission" in error_text:
-            return None, JSONResponse({"error": "errorDrivePermissionsInsufficient", "i18n_key": "errorDrivePermissionsInsufficient"}, status_code=403)
-        logger.error("Drive folder validation failed for %s: %s", user_email, exc)
-        return None, JSONResponse({"error": "errorDriveAccessFailed", "i18n_key": "errorDriveAccessFailed"}, status_code=500)
+        try:
+            user_identifier = get_user_identifier(refresh_token=refresh_token, user_email=user_email)
+            folder_id = await file_storage_backend.ensure_folder(user_identifier)
+        except GoogleDriveError as exc:
+            error_text = str(exc).lower()
+            if "access_token_scope_insufficient" in error_text or "insufficientpermission" in error_text:
+                return None, JSONResponse({"error": "errorDrivePermissionsInsufficient", "i18n_key": "errorDrivePermissionsInsufficient"}, status_code=403)
+            logger.error("Drive folder validation failed for %s: %s", user_email, exc)
+            return None, JSONResponse({"error": "errorDriveAccessFailed", "i18n_key": "errorDriveAccessFailed"}, status_code=500)
 
-    if not folder_id:
-        logger.warning("Drive folder not available during upload validation for %s", user_email)
-        return None, JSONResponse({"error": "errorDriveUnavailable", "i18n_key": "errorDriveUnavailable"}, status_code=401)
+        if not folder_id:
+            logger.warning("Drive folder not available during upload validation for %s", user_email)
+            return None, JSONResponse({"error": "errorDriveUnavailable", "i18n_key": "errorDriveUnavailable"}, status_code=401)
 
-    # Refuse before the GPU runs rather than after: a transcript we cannot store is
-    # one the user paid for and never receives. None means "could not determine".
-    available_bytes = await file_storage_backend.get_available_storage_bytes(user_identifier)
-    if available_bytes is not None and available_bytes <= 0:
-        await db.incr_stat("gdrive_error_storage_full_precheck", 1)
-        log_message(f"{user_email}: ERROR - storage full, rejecting upload")
-        return None, JSONResponse(
-            {"error": "errorDriveStorageFull", "i18n_key": "errorDriveStorageFull"}, status_code=507
-        )
+        # Refuse before the GPU runs rather than after: a transcript we cannot store is
+        # one the user paid for and never receives. None means "could not determine".
+        available_bytes = await file_storage_backend.get_available_storage_bytes(user_identifier)
+        if available_bytes is not None and available_bytes <= 0:
+            await db.incr_stat("gdrive_error_storage_full_precheck", 1)
+            log_message(f"{user_email}: ERROR - storage full, rejecting upload")
+            return None, JSONResponse(
+                {"error": "errorDriveStorageFull", "i18n_key": "errorDriveStorageFull"}, status_code=507
+            )
 
     if not language:
         return None, JSONResponse({"error": "errorMissingLanguage", "i18n_key": "errorMissingLanguage"}, status_code=400)
@@ -4772,13 +4842,20 @@ async def precheck_upload(request: Request):
     except (TypeError, ValueError):
         return JSONResponse({"error": "errorInvalidFileSize", "i18n_key": "errorInvalidFileSize"}, status_code=400)
 
+    shared = body.get("shared") is True
+    if shared:
+        refused = await shared_files.upload_refusal(db, user_email, body.get("rights_confirmed") is True)
+        if refused:
+            return refused
+
     metadata, error_response = await validate_upload_request_metadata(
         request,
         user_email=user_email,
         language=body.get("language"),
-        save_audio=body.get("save_audio"),
+        save_audio="true" if shared else body.get("save_audio"),
         file_size=file_size,
         refresh_token=refresh_token,
+        shared=shared,
     )
     if error_response:
         return error_response
@@ -4857,7 +4934,14 @@ async def handle_failed_job(job_desc, consumed_seconds, failure_reason):
 
     Never raises: this runs from transcribe_job's cleanup path, where the job has
     already failed and there is nothing left to salvage by propagating.
+
+    A shared file's job is not the uploader's own: its hours go back to their
+    balance, and the reason is kept with the file, not in their library.
     """
+    if job_desc.get("shared_id"):
+        await shared_files.job_failed(db, shared_id=job_desc.shared_id, email=job_desc.user_email,
+                                      duration=job_desc.duration, reason=failure_reason)
+        return
     # Zero for jobs on the user's own RunPod credentials, which never touch the
     # quota in the first place — there is nothing to give back to them. In hub mode
     # the hub charged the job, and refunds it when the credit comes back failed.
@@ -4923,8 +5007,11 @@ async def notify_job_finished(job_desc, status, results_id):
 
     Never raises: the job's outcome must not depend on a notification getting
     through. Both go out together, since transcribe_job only releases the job's
-    queue slot once this returns.
+    queue slot once this returns. A shared file's job sends nothing: it is not a
+    transcript of the uploader's own, and its state shows in "Shared by me".
     """
+    if job_desc.get("shared_id"):
+        return
     await asyncio.gather(
         notify_inbox(job_desc, status, results_id),
         push_job_finished(job_desc, status, results_id),
@@ -5151,7 +5238,16 @@ async def transcribe_job(job_desc, hub_entry=None):
 
         # Consume quota only if not using custom RunPod credentials (in hub mode the
         # hub charged it when the job was registered)
-        if not job_desc.uses_custom_runpod and not HUB_MODE:
+        if job_desc.get("shared_id") and not (temp_file_path and os.path.exists(temp_file_path)):
+            # A shared file's audio outlives this server's temporary copy: back from
+            # the bucket, for /download (RunPod, the edges) and for local transcription.
+            temp_file_path = tempfile.NamedTemporaryFile(delete=False, suffix=".opus").name
+            await shared_files.restore_audio(job_desc.shared_id, temp_file_path)
+            temp_files[job_id] = temp_file_path
+
+        if job_desc.get("shared_id"):
+            log_message(f"{job_desc.user_email}: shared file {job_desc.shared_id}, charged to the uploader's balance")
+        elif not job_desc.uses_custom_runpod and not HUB_MODE:
             user_bucket = await get_user_quota(job_desc.user_email)
             user_bucket.consume(duration)
             await db.save_quota(
@@ -5361,6 +5457,20 @@ async def transcribe_job(job_desc, hub_entry=None):
             transcribe_seconds=transcribe_done_time - job_desc.transcribe_start_time,
             status="completed",
         )
+
+        if job_desc.get("shared_id"):
+            try:
+                await shared_files.store_results(
+                    db, shared_id=job_desc.shared_id, job_id=job_id, filename=job_desc.filename,
+                    language=job_desc.language, duration=duration,
+                    completed_at=job_results[job_id]["completion_time"], results=job_results[job_id]["results"],
+                    engine=None,
+                )
+                transcript_delivered = True
+            except Exception as e:
+                logger.error(f"Failed to store shared file {job_desc.shared_id}'s transcript: {e!r}")
+                failure_reason = "errorTranscriptSaveFailed"
+            return
 
         # After completion, store results separately and update TOC
         try:
@@ -5605,6 +5715,19 @@ async def rebuild_job_desc(grant: dict):
     email = spec.get("email")
     if not email:
         return None
+    duration = float(spec.get("duration") or 0)
+    if spec.get("shared_id"):
+        # A shared file needs nothing of its uploader's: its audio is in the bucket.
+        path = spec.get("path")
+        if path and os.path.exists(path):
+            temp_files[grant["job_id"]] = path
+        return box.Box(
+            qtime=time.time(), utime=time.time(), id=grant["job_id"], filename=spec.get("filename"),
+            user_email=email, duration=duration, runpod_token="", uses_custom_runpod=False,
+            language=spec.get("language") or "he", refresh_token=None, save_audio=True,
+            job_type=SHORT if duration <= SHORT_JOB_THRESHOLD else LONG, folder=None, origin=None,
+            shared_id=spec["shared_id"],
+        )
     refresh_token = await stored_refresh_token(email)
     if not refresh_token:
         return None
@@ -5621,7 +5744,6 @@ async def rebuild_job_desc(grant: dict):
     path = spec.get("path")
     if path and os.path.exists(path):
         temp_files[grant["job_id"]] = path
-    duration = float(spec.get("duration") or 0)
     return box.Box(
         qtime=time.time(), utime=time.time(), id=grant["job_id"], filename=spec.get("filename"),
         user_email=email, duration=duration, runpod_token=runpod_token, uses_custom_runpod=byok,
@@ -5638,7 +5760,8 @@ async def run_granted(job_desc, entry: dict):
     heartbeat = asyncio.create_task(credit_heartbeat(job_desc, entry))
     outcome = ("failed", "failed")
     try:
-        if not entry["backend"] and job_id not in temp_files:
+        # (A shared file's audio is in the bucket: transcribe_job brings it back.)
+        if not entry["backend"] and job_id not in temp_files and not job_desc.get("shared_id"):
             # The file was kept by a server since replaced (a deploy), and neither
             # RunPod nor an edge had it: the user has to send it again.
             log_message(f"{job_desc.user_email}: file for job {job_id} is gone; failing it")
@@ -5978,6 +6101,7 @@ if APP_SITE:
 
 # Last: the app's pages answer whatever path no route above claims.
 if APP_SITE:
+    shared_files.install(app, db, app_user)
     app_site.install_routes(app, GOOGLE_CLIENT_ID)
     bench.install(app, db)
     app_site.mount_pages(app)

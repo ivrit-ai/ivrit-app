@@ -36,6 +36,11 @@ HUB_URL = os.environ.get("HUB_URL", "").rstrip("/")
 EDGES = "edges"
 APP_SERVER_TOKEN = os.environ.get("APP_SERVER_TOKEN", "")
 ENABLED = bool(HUB_URL and APP_SERVER_TOKEN)
+# Which app server's jobs these are, when more than one shares the hub (staging
+# beside production): each registers its jobs with this name and is granted only
+# its own. Empty for production. Needs a hub that knows it; an older hub ignores it
+# and would grant any server any job, so set it only once the hub has it.
+APP = os.environ.get("HUB_APP", "").strip()
 INSTANCE = os.environ.get("XHOSTD_INSTANCE_ID") or socket.gethostname()
 
 # How long RunPod may take to start fetching a file after it is submitted. Credits
@@ -53,6 +58,12 @@ class HubError(Exception):
 def owner_of(user_email: str) -> str:
     """Who a job belongs to, at the hub: fairness, per-owner caps and quota."""
     return "e:" + user_email.strip().lower()
+
+
+def shared_owner_of(user_email: str) -> str:
+    """Whose a shared file's job is (shared_files.py): its uploader's, under a name of
+    its own, so it is neither counted with their own files nor listed with them."""
+    return "s:" + user_email.strip().lower()
 
 
 class HubClient:
@@ -84,19 +95,26 @@ class HubClient:
                 raise HubError(response.status, (body or {}).get("detail") if isinstance(body, dict) else body)
             return response.status, body
 
-    async def register(self, job_id, owner, duration, *, byok, spec, max_running=1):
+    async def register(self, job_id, owner, duration, *, byok, charge, background, spec, max_running=1):
         """The job, with its queue position and estimate. HubError 402 (quota, with
-        remaining_seconds and wait_seconds) or 429 (too many waiting) on refusal."""
-        _, body = await self._call("POST", "/credits/jobs", json={
+        remaining_seconds and wait_seconds) or 429 (too many waiting) on refusal.
+        charge: against the owner's weekly quota. background: only on Eliezer's edges,
+        and only when no one's own file waits (a shared file's job); a hub without
+        that lane runs it as any other file."""
+        payload = {
             "job_id": job_id, "owner": owner, "duration": duration, "byok": byok,
-            "charge": not byok, "max_running": max_running, "spec": spec,
-        })
+            "charge": charge, "background": background, "max_running": max_running, "spec": spec,
+        }
+        if APP:
+            payload["app"] = APP
+        _, body = await self._call("POST", "/credits/jobs", json=payload)
         return body
 
     async def wait(self, max_jobs, wait_seconds, byok=True):
-        _, body = await self._call("POST", "/credits/wait", json={
-            "max": max_jobs, "wait": wait_seconds, "byok": byok,
-        }, timeout=wait_seconds + 30)
+        payload = {"max": max_jobs, "wait": wait_seconds, "byok": byok}
+        if APP:
+            payload["app"] = APP
+        _, body = await self._call("POST", "/credits/wait", json=payload, timeout=wait_seconds + 30)
         return body["grants"]
 
     async def progress(self, handle, *, stage=None, percent=None, eta_s=None, backend_ref=None):
