@@ -1,8 +1,8 @@
 // The admins' page (#admin) (server/shared_files.py): weekly quota caps raised for
 // someone (a person looked up, their cap set or put back to everyone's); every shared
-// file, with its link, where it came from, its state and who saved it last; turning a link off or on, replacing a leaked one; and exporting
-// files to the export bucket - those ticked, those pasted from the campaign's sheet
-// (links, codes or ids), or all. Admins are named by the server's ADMIN_EMAILS.
+// file, with its link, where it came from, its state and who saved it last; turning a
+// link off or on, replacing a leaked one; and exporting files to the export bucket -
+// those ticked, those pasted from the campaign's sheet (links, codes or ids), or all. Admins are named by the server's ADMIN_EMAILS.
 
 import { serverError, tr } from "./strings.js";
 import { copyLink } from "./shared.js";

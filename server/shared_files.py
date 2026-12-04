@@ -211,6 +211,10 @@ def version_key(shared_id: str) -> str:
     return f"shared/{shared_id}/versions/{uuid.uuid4()}.json.gz"
 
 
+def gzipped_json(value) -> bytes:
+    return gzip.compress(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
 # --- who may do what
 
 
@@ -453,9 +457,7 @@ async def store_results(
 
 
 async def put_results(shared_id: str, payload: dict):
-    await store.put_bytes(
-        results_key(shared_id), gzip.compress(json.dumps(payload).encode("utf-8")), "application/gzip"
-    )
+    await store.put_bytes(results_key(shared_id), gzipped_json(payload), "application/gzip")
 
 
 async def job_failed(db, *, shared_id: str, reason: Optional[str]):
@@ -503,11 +505,7 @@ async def create_shared(
         await put_results(shared_id, payload)
         if first_version:
             document = {**overlay, "version": 1, "base": 0, "saved_by": email, "saved_at": now}
-            await store.put_bytes(
-                first_version,
-                gzip.compress(json.dumps(document, ensure_ascii=False).encode("utf-8")),
-                "application/gzip",
-            )
+            await store.put_bytes(first_version, gzipped_json(document), "application/gzip")
         code = secrets.token_urlsafe(12)
         await db.add_shared_file(
             shared_id,
@@ -561,11 +559,7 @@ async def export_one(db, target: Store, shared_id: str):
     version = f["version"] or 0
     if version:
         overlay = await overlay_at(db, shared_id, version)
-        await target.put_bytes(
-            f"{folder}{shared_id}.edits.json.gz",
-            gzip.compress(json.dumps(overlay, ensure_ascii=False).encode("utf-8")),
-            "application/gzip",
-        )
+        await target.put_bytes(f"{folder}{shared_id}.edits.json.gz", gzipped_json(overlay), "application/gzip")
     versions = await db.list_shared_versions(shared_id)
     editors = []
     for email in sorted({v["saved_by"] for v in versions}):
@@ -715,7 +709,6 @@ def install(app: FastAPI, db, app_user, quota):
             **card(f),
             "licenseAccepted": await db.get_consent(email, LICENSE_KIND, LICENSE_VERSION) is not None,
             "licenseVersion": LICENSE_VERSION,
-            "linkEnabled": bool(f["link_enabled"]),
         }
         if f["ready_at"] is not None:
             token = hub.media_token("shared:" + f["id"], AUDIO_LINK_SECONDS)
@@ -748,10 +741,10 @@ def install(app: FastAPI, db, app_user, quota):
         try:
             body, length, content_range = await store.open(audio_key(f["id"]), byte_range)
         except ClientError as e:
-            code_ = e.response.get("Error", {}).get("Code")
-            if code_ == "InvalidRange":
+            error = e.response.get("Error", {}).get("Code")
+            if error == "InvalidRange":
                 return Response(status_code=416)
-            if code_ in ("NoSuchKey", "404"):
+            if error in ("NoSuchKey", "404"):
                 return Response(status_code=404)
             raise
 
@@ -857,9 +850,7 @@ def install(app: FastAPI, db, app_user, quota):
             key = version_key(f["id"])
             # The object first: a number is claimed only for a save already kept.
             document = {**merged, "version": latest_version + 1, "base": base, "saved_by": email, "saved_at": now}
-            await store.put_bytes(
-                key, gzip.compress(json.dumps(document, ensure_ascii=False).encode("utf-8")), "application/gzip"
-            )
+            await store.put_bytes(key, gzipped_json(document), "application/gzip")
             if await db.add_shared_version(f["id"], latest_version + 1, base, key, email, now):
                 _overlays[key] = merged
                 # Only a save that made a version counts: settling a conflict right

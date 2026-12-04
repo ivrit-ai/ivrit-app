@@ -30,14 +30,14 @@ export function init(hostApi) {
 }
 
 // The address a link to a shared file opens at.
-export const address = (code) => `#s/${encodeURIComponent(code)}`;
-export const linkTo = (code) => `${location.origin}/s/${encodeURIComponent(code)}`;
-export const licenseUrl = () => LICENSE_URL[language()] || LICENSE_URL.he;
+const address = (code) => `#s/${encodeURIComponent(code)}`;
+const linkTo = (code) => `${location.origin}/s/${encodeURIComponent(code)}`;
+const licenseUrl = () => LICENSE_URL[language()] || LICENSE_URL.he;
 
 // Who the user is to shared files: {email, admin, licenseAccepted, maxHours, ...};
 // nothing at all when the server has no shared files, or cannot be asked.
-export async function whoami(fresh = false) {
-  if (!me || fresh) me = await host.server("/shared/whoami").catch(() => null);
+export async function whoami() {
+  if (!me) me = await host.server("/shared/whoami").catch(() => null);
   return me?.enabled ? me : null;
 }
 
@@ -56,7 +56,7 @@ export async function open(code) {
   }
   if (info.failed) return notice(tr("sharedFailed"), serverError({ i18n_key: info.failed }, "errorTranscriptionFailed"));
   if (!info.ready) return notice(tr("sharedNotReady"), tr("sharedNotReadyBody"));
-  if (!info.licenseAccepted && !(await acceptLicense(info.licenseVersion))) return back();
+  if (!info.licenseAccepted && !(await acceptLicense(info.licenseVersion))) return backToList();
   reader.open(code, {
     results_id: code,
     source_filename: info.source_filename,
@@ -66,11 +66,9 @@ export async function open(code) {
   }, null, null, source(code, info));
 }
 
-const back = () => backToList();
-
 function backButton() {
   const { el, icon } = host;
-  return el("button", { class: "btn quiet small tr-back", type: "button", onclick: back }, [icon("back"), el("span", { text: tr("back") })]);
+  return el("button", { class: "btn quiet small tr-back", type: "button", onclick: backToList }, [icon("back"), el("span", { text: tr("back") })]);
 }
 
 // A link that leads nowhere (turned off, unknown) or not yet (still transcribing).
@@ -96,7 +94,6 @@ function acceptLicense(version) {
       agree.disabled = true;
       try {
         await host.server("/consents/dataset-license", { method: "POST", body: { version } });
-        if (me) me.licenseAccepted = true;
         answer(true);
       } catch (err) {
         agree.disabled = false;

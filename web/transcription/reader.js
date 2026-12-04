@@ -37,7 +37,7 @@ let picking = null; // {picked: Set, last}
 // The user's own files. A source: how to read a transcript and its edits, save the
 // edits (the edits as saved, and a note to show), keep a draft, and which of the
 // file's own actions apply.
-export const FILES = {
+const FILES = {
   kind: "files",
   results: api.results,
   edits: api.edits,

@@ -53,7 +53,6 @@ import traceback
 import copy
 import hashlib
 import gzip
-import io
 
 import posthog
 import ffmpeg
@@ -1516,9 +1515,8 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
         spec["shared_id"] = shared_id
     else:
         await remember_drive_grant(user_email, refresh_token)
-    owner = hub.owner_of(user_email)
     try:
-        view = await hub.client.register(job_id, owner, duration, byok=byok, charge=not byok, spec=spec)
+        view = await hub.client.register(job_id, hub.owner_of(user_email), duration, byok=byok, spec=spec)
     except hub.HubError as e:
         if e.status == 402:
             await db.incr_stat("quota_denied", 1)
@@ -5159,8 +5157,6 @@ async def transcribe_job(job_desc, hub_entry=None):
         # Fresh: a job can run again (granted anew after a restart).
         job_results[job_id] = {"results": [], "completion_time": None}
 
-        # Consume quota only if not using custom RunPod credentials (in hub mode the
-        # hub charged it when the job was registered)
         if job_desc.get("shared_id") and not (temp_file_path and os.path.exists(temp_file_path)):
             # A shared file's audio outlives this server's temporary copy: back from
             # the bucket, for /download (RunPod, the edges) and for local transcription.
@@ -5168,6 +5164,8 @@ async def transcribe_job(job_desc, hub_entry=None):
             await shared_files.restore_audio(job_desc.shared_id, temp_file_path)
             temp_files[job_id] = temp_file_path
 
+        # Consume quota only if not using custom RunPod credentials (in hub mode the
+        # hub charged it when the job was registered)
         if not job_desc.uses_custom_runpod and not HUB_MODE:
             user_bucket = await get_user_quota(job_desc.user_email)
             user_bucket.consume(duration)
@@ -5635,11 +5633,10 @@ async def rebuild_job_desc(grant: dict):
     email = spec.get("email")
     if not email:
         return None
-    duration = float(spec.get("duration") or 0)
     byok = grant["lane"] == "byok"
     refresh_token = await stored_refresh_token(email)
-    # A shared file's transcript goes to the bucket, not Drive: it needs the user's
-    # grant only to read their own RunPod key.
+    # A shared file's transcript goes to the bucket, not Drive, so it needs no Drive
+    # grant; a job on the user's own RunPod key needs one to read the key.
     if not refresh_token and (byok or not spec.get("shared_id")):
         return None
     runpod_token = ""
@@ -5654,6 +5651,7 @@ async def rebuild_job_desc(grant: dict):
     path = spec.get("path")
     if path and os.path.exists(path):
         temp_files[grant["job_id"]] = path
+    duration = float(spec.get("duration") or 0)
     return box.Box(
         qtime=time.time(), utime=time.time(), id=grant["job_id"], filename=spec.get("filename"),
         user_email=email, duration=duration, runpod_token=runpod_token, uses_custom_runpod=byok,
@@ -5906,8 +5904,8 @@ if APP_SITE:
             filename = os.path.basename(str(meta.get("filename") or "recording"))[:255] or "recording"
             code = await shared_files.create_shared(
                 db, email=email, filename=filename, language=str(meta.get("language") or "he")[:8], duration=duration,
-                origin="device",
-                opus_path=opus_path, results=results, overlay=overlay, rights_confirmed_at=int(time.time()),
+                origin="device", opus_path=opus_path, results=results, overlay=overlay,
+                rights_confirmed_at=int(time.time()),
             )
         except Exception as e:
             logger.error("%s: sharing a transcript from the device failed: %r", email, e)

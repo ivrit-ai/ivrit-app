@@ -387,15 +387,17 @@ class Database:
         return await self.fetch(self._SHARED_WITH_LATEST + "ORDER BY f.created_at DESC")
 
     async def list_shared_by(self, uploader_email: str) -> list:
-        return await self.fetch(self._SHARED_WITH_LATEST + "WHERE f.uploader_email = ? ORDER BY f.created_at DESC",
-                                uploader_email)
+        return await self.fetch(
+            self._SHARED_WITH_LATEST + "WHERE f.uploader_email = ? ORDER BY f.created_at DESC", uploader_email
+        )
 
     async def set_shared_ready(self, shared_id: str, at: int):
         await self.execute("UPDATE shared_files SET ready_at = ?, failure_reason = NULL WHERE id = ?", at, shared_id)
 
     async def set_shared_failed(self, shared_id: str, reason: str):
-        await self.execute("UPDATE shared_files SET failure_reason = ? WHERE id = ? AND ready_at IS NULL",
-                           reason, shared_id)
+        await self.execute(
+            "UPDATE shared_files SET failure_reason = ? WHERE id = ? AND ready_at IS NULL", reason, shared_id
+        )
 
     async def set_shared_link(self, shared_id: str, enabled: bool):
         await self.execute("UPDATE shared_files SET link_enabled = ? WHERE id = ?", enabled, shared_id)

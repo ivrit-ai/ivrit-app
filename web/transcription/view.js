@@ -775,12 +775,10 @@ export function chooseFiles(files) {
   if (chosen.length) openNewSheet();
 }
 
-// Whether the upload sheet offers sharing with ivrit.ai: known by the time a file is chosen.
-let shareChoice = false;
-
 async function openNewSheet() {
   const { el, icon } = host;
-  shareChoice = Boolean(await shared.whoami());
+  // Whether this server offers sharing with ivrit.ai (asked once).
+  const shareChoice = Boolean(await shared.whoami());
   // On the user's devices only: the on-device model speaks Hebrew alone.
   const onDevice = Boolean(boot?.localOnly);
   const languages = onDevice
@@ -857,10 +855,9 @@ async function openNewSheet() {
   // Files sent to the server may be shared with ivrit.ai instead: then there is no
   // folder, no device, and the audio is always kept. (On the device, a transcript is
   // shared from its own screen once made.)
-  const ownOnly = [];
   const sharing = shareChoice && !boot?.device && !onDevice
     ? shared.uploadChoice((on) => {
-      for (const node of ownOnly) if (node) node.hidden = on;
+      for (const node of [folderRow, keepRow]) if (node) node.hidden = on;
       if (!on) drawWhere();
       else whereBox.hidden = true;
     })
@@ -871,7 +868,6 @@ async function openNewSheet() {
     el("span", { text: tr(boot?.device ? "saveAudioHere" : "saveAudioInDrive") }),
     boot?.device ? null : el("span", { class: "sub", text: tr("saveAudioInfoText") }),
   ])]);
-  ownOnly.push(folderRow, keepRow);
   const form = el("form", { class: "stack tr-new" }, [
     list,
     more,
@@ -963,7 +959,7 @@ async function send(files, options) {
   if (saved) host.toast(tr("localSaved"));
   // Shared files are not in My files: where their links are.
   if (sharedQueued) {
-    host.toast(tr("sharedQueued", { count: sharedQueued }));
+    host.toast(tr("sharedQueued"));
     shared.openMine();
   }
   // Something to be told about when it is done: the app may ask about notifications.

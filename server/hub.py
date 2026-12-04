@@ -89,13 +89,12 @@ class HubClient:
                 raise HubError(response.status, (body or {}).get("detail") if isinstance(body, dict) else body)
             return response.status, body
 
-    async def register(self, job_id, owner, duration, *, byok, charge, spec, max_running=1):
+    async def register(self, job_id, owner, duration, *, byok, spec, max_running=1):
         """The job, with its queue position and estimate. HubError 402 (quota, with
-        remaining_seconds and wait_seconds) or 429 (too many waiting) on refusal.
-        charge: against the owner's weekly quota."""
+        remaining_seconds and wait_seconds) or 429 (too many waiting) on refusal."""
         payload = {
             "job_id": job_id, "owner": owner, "duration": duration, "byok": byok,
-            "charge": charge, "max_running": max_running, "spec": spec,
+            "charge": not byok, "max_running": max_running, "spec": spec,
         }
         if APP:
             payload["app"] = APP

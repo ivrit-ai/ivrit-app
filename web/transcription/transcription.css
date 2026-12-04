@@ -671,8 +671,8 @@ button.tr-who::after,
   margin-bottom: 0;
 }
 
-/* Files shared with ivrit.ai (shared.js): a link that leads nowhere yet, the
-   conflict sheet's theirs and mine, the upload sheet's switch, a new link. */
+/* Files shared with ivrit.ai (shared.js): a new link, a link that leads nowhere
+   (yet), the conflict sheet's theirs and mine, the upload sheet's switch. */
 .tr-link {
   margin: 0;
   padding: 8px 10px;
