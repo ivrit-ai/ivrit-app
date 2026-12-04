@@ -1,6 +1,6 @@
-// The admins' page (#admin) for shared files (server/shared_files.py): who may upload
-// and how many hours each has left; every shared file, with its link, its state and
-// who saved it last; turning a link off or on, replacing a leaked one; and exporting
+// The admins' page (#admin) (server/shared_files.py): weekly quota caps raised for
+// someone (a person looked up, their cap set or put back to everyone's); every shared
+// file, with its link, where it came from, its state and who saved it last; turning a link off or on, replacing a leaked one; and exporting
 // files to the export bucket - those ticked, those pasted from the campaign's sheet
 // (links, codes or ids), or all. Admins are named by the server's ADMIN_EMAILS.
 
@@ -29,8 +29,8 @@ export function open(hostApi, showScreen, back) {
 async function load() {
   const { el } = host;
   try {
-    const [people, files] = await Promise.all([host.server("/admin/uploaders"), host.server("/admin/shared")]);
-    body.replaceChildren(uploaders(people), sharedFiles(files));
+    const [caps, files] = await Promise.all([host.server("/admin/quota"), host.server("/admin/shared")]);
+    body.replaceChildren(quotas(caps), sharedFiles(files));
   } catch (err) {
     body.replaceChildren(el("p", { class: "muted", text: serverError(err.data, "adminLoadError") }));
   }
@@ -46,56 +46,64 @@ async function act(run, done) {
   }
 }
 
-// ------------------------------------------------------------------ uploaders
+// ------------------------------------------------------------------ quotas
 
-function uploaders({ uploaders: people, admins }) {
-  const { el, icon } = host;
+const hoursText = (q) => tr("adminQuotaLine", { left: q.remaining_hours.toFixed(2), cap: q.cap_hours.toFixed(2) });
+
+function quotas({ caps }) {
+  const { el } = host;
   const email = el("input", { class: "tr-input grow", type: "email", required: true, placeholder: tr("adminEmail"), dir: "ltr" });
-  const add = el("form", { class: "row" }, [email, el("button", { class: "btn primary small", type: "submit", text: tr("adminAddUploader") })]);
-  add.addEventListener("submit", (e) => {
+  const find = el("form", { class: "row" }, [email, el("button", { class: "btn primary small", type: "submit", text: tr("adminLookUp") })]);
+  find.addEventListener("submit", async (e) => {
     e.preventDefault();
-    act(() => host.server("/admin/uploaders", { method: "POST", body: { email: email.value } }), "adminUploaderAdded");
+    try {
+      capSheet(await host.server(`/admin/quota/${encodeURIComponent(email.value.trim())}`));
+    } catch (err) {
+      host.toast(serverError(err.data, "adminActionError"));
+    }
   });
   return el("section", { class: "card stack" }, [
-    el("h3", { text: tr("adminUploaders") }),
-    el("p", { class: "muted", text: tr("adminUploadersHint", { admins: admins.join(", ") }) }),
-    add,
-    people.length
-      ? el("div", { class: "list" }, people.map((p) => el("div", { class: "list-row" }, [
+    el("h3", { text: tr("adminQuotas") }),
+    el("p", { class: "muted", text: tr("adminQuotasHint") }),
+    find,
+    caps.length
+      ? el("div", { class: "list" }, caps.map((q) => el("div", { class: "list-row" }, [
         el("div", { class: "grow" }, [
-          el("div", { dir: "ltr", text: p.email }),
-          el("div", { class: "sub", text: tr("adminHoursLeft", { hours: p.remaining_hours.toFixed(2) }) }),
+          el("div", { dir: "ltr", text: q.email }),
+          el("div", { class: "sub", text: hoursText(q) }),
+          el("div", { class: "sub", dir: "auto", text: [q.note, q.set_by, day(q.set_at)].filter(Boolean).join(" · ") }),
         ]),
-        el("button", { class: "btn small", type: "button", text: tr("adminHours"), onclick: () => hoursSheet(p.email) }),
-        el("button", { class: "icon-btn", type: "button", "aria-label": tr("adminRemove"), title: tr("adminRemove"), onclick: async () => {
-          if (await host.ask(tr("adminRemoveConfirm", { email: p.email }), { ok: tr("adminRemove"), danger: true })) {
-            act(() => host.server(`/admin/uploaders/${encodeURIComponent(p.email)}`, { method: "DELETE" }));
-          }
-        } }, [icon("trash")]),
+        el("button", { class: "btn small", type: "button", text: tr("adminChange"), onclick: () => capSheet(q) }),
       ])))
-      : el("p", { class: "muted", text: tr("adminNoUploaders") }),
+      : el("p", { class: "muted", text: tr("adminNoCaps") }),
   ]);
 }
 
-// Hours to add (or, negative, to take away), and why: every change is kept.
-function hoursSheet(email) {
+// One person's cap: theirs (hours a week, and why), or everyone's again. Raising it
+// gives them the difference at once.
+function capSheet(q) {
   const { el } = host;
-  const amount = el("input", { class: "tr-input", type: "number", step: "0.5", min: "-10000", max: "10000", required: true, dir: "ltr" });
-  const note = el("input", { class: "tr-input", type: "text", maxlength: "300", placeholder: tr("adminHoursNote") });
+  const amount = el("input", { class: "tr-input", type: "number", step: "0.5", min: "0.5", max: "10000", required: true, dir: "ltr", value: q.custom ? String(q.cap_hours) : "" });
+  const note = el("input", { class: "tr-input", type: "text", maxlength: "300", placeholder: tr("adminCapNote") });
+  const setCap = (hours) => {
+    host.sheet.close();
+    act(() => host.server(`/admin/quota/${encodeURIComponent(q.email)}`, { method: "POST", body: { hours, note: note.value } }), "adminCapSaved");
+  };
   const form = el("form", { class: "stack" }, [
-    el("p", { dir: "ltr", text: email }),
-    el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("adminHoursAmount") }), amount]),
-    el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("adminHoursWhy") }), note]),
-    el("div", { class: "row end" }, [el("button", { class: "btn primary", type: "submit", text: tr("save") })]),
+    el("p", { dir: "ltr", text: q.email }),
+    el("p", { class: "muted", text: hoursText(q) }),
+    el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("adminCapHours") }), amount]),
+    el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("adminCapWhy") }), note]),
+    el("div", { class: "row end" }, [
+      q.custom ? el("button", { class: "btn quiet", type: "button", text: tr("adminCapReset"), onclick: () => setCap(null) }) : null,
+      el("button", { class: "btn primary", type: "submit", text: tr("save") }),
+    ]),
   ]);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    host.sheet.close();
-    act(() => host.server(`/admin/uploaders/${encodeURIComponent(email)}/hours`, {
-      method: "POST", body: { hours: Number(amount.value), note: note.value },
-    }), "adminHoursSaved");
+    setCap(Number(amount.value));
   });
-  host.sheet.open(tr("adminHours"), form);
+  host.sheet.open(tr("adminCapTitle"), form);
   amount.focus();
 }
 
@@ -118,7 +126,7 @@ function sharedFiles({ files, exportConfigured }) {
       tick,
       el("div", { class: "grow" }, [
         el("div", { class: "row" }, [el("strong", { dir: "auto", text: f.source_filename }), state(f)]),
-        el("div", { class: "sub", dir: "auto", text: [f.uploader_email, day(f.created_at), clock(f.duration_seconds)].join(" · ") }),
+        el("div", { class: "sub", dir: "auto", text: [f.uploader_email, tr(`adminOrigin_${f.origin}`), day(f.created_at), clock(f.duration_seconds)].join(" · ") }),
         el("div", { class: "sub", text: f.version ? tr("adminLastSaved", { version: f.version, who: f.saved_by, when: when(f.saved_at) }) : tr("adminNotSaved") }),
         exported(f) ? el("div", { class: "sub", text: exported(f) }) : null,
       ]),

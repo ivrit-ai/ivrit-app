@@ -31,7 +31,7 @@ Drive (the readable Doc's HTML-to-Doc conversion, folder moves) or on a phone
   (`GoogleDriveStorageBackend`, and `LocalFileStorageBackend` in local mode),
   bound to a folder by name. The routes that touch Drive are `/appdata/toc`,
   `results`, `edits` (get and save), `audio` (get and stream), `rename`,
-  `delete`, `donate_data`, `data-dir`, upload validation, and the job's
+  `delete`, `share`, `data-dir`, upload validation, and the job's
   completion (`reattached`) and failure (`handle_failed_job`).
 
 ## Decisions

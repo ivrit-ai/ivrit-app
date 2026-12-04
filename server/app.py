@@ -847,7 +847,7 @@ UPLOAD_ID = re.compile(r"^[A-Za-z0-9_.:-]{8,100}$")
 UPLOAD_ID_TTL_SECONDS = 24 * 3600
 recent_uploads: Dict[Tuple[str, str], Tuple[str, float]] = {}
 job_upload_ids: Dict[str, str] = {}
-# Uploads shared with ivrit.ai (shared_files.py), until queued: when the uploader
+# Uploads shared with ivrit.ai (shared_files.py), until queued: when the user
 # confirmed their right to share the audio.
 job_shared: Dict[str, int] = {}
 
@@ -1371,6 +1371,34 @@ async def get_user_quota(user_email):
     return bucket
 
 
+class WeeklyQuota:
+    """Someone's weekly quota wherever it is kept - the hub's bucket in hub mode, this
+    server's otherwise - for admins (shared_files.py) to read, and to raise one
+    person's cap."""
+
+    async def read(self, user_email):
+        if HUB_MODE:
+            q = await hub.client.quota(hub.owner_of(user_email))
+            return {"remaining_seconds": q["remaining_seconds"], "cap_seconds": q["cap_seconds"],
+                    "custom": bool(q.get("custom"))}
+        bucket = await get_user_quota(user_email)
+        bucket.update()
+        return {"remaining_seconds": bucket.seconds_remaining, "cap_seconds": bucket.max_seconds,
+                "custom": bucket.max_seconds != MAX_MINUTES_PER_WEEK * 60}
+
+    async def set_cap(self, user_email, cap_seconds):
+        """Their cap, in place of everyone's (None: everyone's again). Raising it gives
+        them the difference at once; lowering it takes away what is above it."""
+        if HUB_MODE:
+            await hub.client.set_cap(hub.owner_of(user_email), cap_seconds)
+            return
+        bucket = await get_user_quota(user_email)
+        bucket.update()
+        cap = MAX_MINUTES_PER_WEEK * 60 if cap_seconds is None else cap_seconds
+        level = min(cap, bucket.seconds_remaining + max(0.0, cap - bucket.max_seconds))
+        await db.save_quota(user_email, level, bucket.last_update, cap)
+
+
 async def calculate_queue_time(queue_to_use, running_jobs, exclude_last=False):
     """
     Calculate the estimated time remaining for jobs in queue and running jobs
@@ -1463,9 +1491,8 @@ async def active_transcriptions(user_email: str) -> int:
 async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio,
                         shared_id):
     """queue_job in hub mode: register the job with the hub, which charges the quota
-    and decides when it runs. A shared file's job (shared_id) is the uploader's in a
-    name of its own, charged nothing there (its hours are the uploader's balance), and
-    in the background: on Eliezer's edges, when no one's own file waits."""
+    and decides when it runs. A shared file's job (shared_id) is queued and charged as
+    any other; its spec says where its transcript goes."""
     def build_error(error_key, *, status_code=400, i18n_vars=None):
         payload = {"error": error_key, "i18n_key": error_key, "status_code": status_code}
         if i18n_vars:
@@ -1487,13 +1514,11 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
     }
     if shared_id:
         spec["shared_id"] = shared_id
-        owner = hub.shared_owner_of(user_email)
     else:
-        owner = hub.owner_of(user_email)
         await remember_drive_grant(user_email, refresh_token)
+    owner = hub.owner_of(user_email)
     try:
-        view = await hub.client.register(job_id, owner, duration, byok=byok, charge=not byok and not shared_id,
-                                         background=bool(shared_id), spec=spec)
+        view = await hub.client.register(job_id, owner, duration, byok=byok, charge=not byok, spec=spec)
     except hub.HubError as e:
         if e.status == 402:
             await db.incr_stat("quota_denied", 1)
@@ -1514,8 +1539,7 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
         refresh_token=refresh_token, save_audio=save_audio, job_type=job_type, folder=job_folders.get(job_id),
         origin=job_origins.get(job_id), shared_id=shared_id,
     )
-    if not shared_id:
-        user_jobs.setdefault(user_email, set()).add(job_id)
+    user_jobs.setdefault(user_email, set()).add(job_id)
     queue_depth = max(0, (view.get("position") or 1) - 1)
     capture_event(job_id, "job-queued", {"user": user_email, "queue-depth": queue_depth, "job-type": job_type, "custom-runpod": byok})
     log_message(f"{user_email}: Job registered with the hub: {job_id}, position {view.get('position')}, job type: {job_type}")
@@ -1531,19 +1555,19 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
 
 async def queue_job(job_id, user_email, filename, duration, runpod_token="", language="he", refresh_token: Optional[str] = None, save_audio: bool = False):
     """A transcoded file into the transcription queue. A shared file's (shared_files.py)
-    is checked and charged to its uploader's balance first, and recorded once it is
-    queued (so a file that never made it leaves no record behind)."""
+    audio goes to the bucket first, and it is recorded once queued (so a file that
+    never made it leaves no record behind)."""
     rights_confirmed_at = job_shared.pop(job_id, None)
     if rights_confirmed_at is None:
         return await enqueue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token,
                                  save_audio, None)
-    prepared, shared_id = await shared_files.prepare_job(
-        db, email=user_email, duration=duration, audio_path=temp_files[job_id])
+    prepared, shared_id = await shared_files.prepare_job(duration=duration, audio_path=temp_files[job_id])
     if not prepared:
         return False, shared_id
-    queued, info = await enqueue_job(job_id, user_email, filename, duration, "", language, None, True, shared_id)
+    queued, info = await enqueue_job(job_id, user_email, filename, duration, runpod_token, language, None, True,
+                                      shared_id)
     if not queued:
-        await shared_files.abandon_job(db, shared_id=shared_id, email=user_email, duration=duration)
+        await shared_files.abandon_job(shared_id)
         return False, info
     info["shared_code"] = await shared_files.commit_job(
         db, shared_id=shared_id, email=user_email, filename=filename, language=language, duration=duration,
@@ -1571,8 +1595,7 @@ async def enqueue_job(job_id, user_email, filename, duration, runpod_token, lang
     else:
         user_batch_limit = free_batch_limit()
 
-    # A shared file's limit is its uploader's balance, not the batch of their own files.
-    active_count = 0 if shared_id else await active_transcriptions(user_email)
+    active_count = await active_transcriptions(user_email)
     if active_count >= user_batch_limit:
         return build_error("errorBatchLimitReached", status_code=400)
 
@@ -1592,10 +1615,9 @@ async def enqueue_job(job_id, user_email, filename, duration, runpod_token, lang
         return await hub_queue_job(job_id, user_email, filename, duration, runpod_token, language, refresh_token, save_audio,
                                    shared_id)
 
-    # Check rate limits only if not using custom RunPod credentials (or for a shared
-    # file, charged to its uploader's balance already)
+    # Check rate limits only if not using custom RunPod credentials
     custom_runpod_credentials = bool(runpod_token)
-    if not custom_runpod_credentials and not shared_id:
+    if not custom_runpod_credentials:
         user_bucket = await get_user_quota(user_email)
         eta_seconds = user_bucket.eta_to_credits(duration)
         
@@ -1658,8 +1680,7 @@ async def enqueue_job(job_id, user_email, filename, duration, runpod_token, lang
             time_ahead_str = str(timedelta(seconds=int(time_ahead_seconds)))
 
             # Add job to user's active jobs
-            if not shared_id:
-                user_jobs.setdefault(user_email, set()).add(job_id)
+            user_jobs.setdefault(user_email, set()).add(job_id)
 
             capture_event(job_id, "job-queued", {"user": user_email, "queue-depth": queue_depth, "job-type": job_type, "custom-runpod": job_desc.uses_custom_runpod})
 
@@ -1894,8 +1915,8 @@ async def hub_toc_entries(user_email: str, toc_version: str, folder: Optional[st
         if j["status"] not in ("queued", "running"):
             continue
         spec = j.get("spec") or {}
-        # Shown in the folder it will land in.
-        if (spec.get("folder") or None) != folder:
+        # Shown in the folder it will land in; a shared file, under "Shared by me".
+        if (spec.get("folder") or None) != folder or spec.get("shared_id"):
             continue
         entry = {
             "job_id": j["job_id"],
@@ -2711,176 +2732,79 @@ async def get_data_dir(request: Request):
     return JSONResponse({"path": path})
 
 
-@app.post("/appdata/donate_data", dependencies=[Depends(require_google_login)])
-async def donate_data(request: Request, folder: Optional[str] = None):
-    """Donate transcription data (audio + transcript + edits) for the ivrit.ai v2 dataset."""
-    import tarfile
-    
-    refresh_token = get_refresh_token(request)
-    user_email = get_user_email(request)
-    
-    if not in_local_mode and not refresh_token:
-        return JSONResponse({"error": "errorNotAuthenticated", "i18n_key": "errorNotAuthenticated"}, status_code=401)
-    
-    if not user_email:
-        return JSONResponse({"error": "errorUserEmailNotFound", "i18n_key": "errorUserEmailNotFound"}, status_code=401)
-    
-    user_identifier = get_user_identifier(refresh_token=refresh_token, user_email=user_email)
-
+@app.post("/appdata/share", dependencies=[Depends(require_google_login)])
+async def share_transcript(request: Request, folder: Optional[str] = None):
+    """A transcript in My files shared with ivrit.ai (shared_files.py): {results_id,
+    rights_confirmed}. Its audio, transcript and edits are copied to ivrit.ai's
+    storage as they are (nothing is transcribed again), and its entry keeps the link's
+    code. The user's own copy stays theirs, apart from the copy."""
+    user = library_user(request)
+    if isinstance(user, JSONResponse):
+        return user
+    refresh_token, user_email, user_identifier = user
+    body = await request.json()
+    refused = shared_files.upload_refusal(user_email, body.get("rights_confirmed") is True)
+    if refused:
+        return refused
+    results_id = body.get("results_id")
+    if not isinstance(results_id, str) or not results_id:
+        return JSONResponse({"error": "errorMissingResultsId", "i18n_key": "errorMissingResultsId"}, status_code=400)
     try:
         folder = await resolve_folder(user_identifier, folder)
     except FolderNotFound:
         return folder_not_found_response()
-    
-    try:
-        body = await request.json()
-        results_id = body.get("results_id")
-        checkbox_confirmed = body.get("checkbox_confirmed", False)
-        
-        if not results_id:
-            return JSONResponse({"error": "errorMissingResultsId", "i18n_key": "errorMissingResultsId"}, status_code=400)
-        
-        if not checkbox_confirmed:
-            return JSONResponse({"error": "errorDonateCheckboxRequired", "i18n_key": "errorDonateCheckboxRequired"}, status_code=400)
-        
-        # Acquire per-user lock for TOC updates
-        toc_lock = get_toc_lock(user_email, folder)
-        async with toc_lock:
-            # Download current TOC
-            toc_data = await download_toc(refresh_token, user_email=user_email, folder=folder)
 
-            if not toc_data or "entries" not in toc_data:
-                return JSONResponse({"error": "errorTocLoadFailed", "i18n_key": "errorTocLoadFailed"}, status_code=500)
+    async def read(name):
+        file_id = await file_storage_backend.find_file_by_name(name, user_identifier, folder=folder)
+        return await file_storage_backend.download_file_bytes(file_id, user_identifier) if file_id else None
 
-            # Find the entry with matching results_id
-            entry = None
-            entry_index = None
-            for i, e in enumerate(toc_data["entries"]):
-                if e.get("results_id") == results_id:
-                    entry = e
-                    entry_index = i
-                    break
-            
-            if entry is None:
-                return JSONResponse({"error": "errorFileNotInToc", "i18n_key": "errorFileNotInToc"}, status_code=404)
-            
-            # Check if already donated
-            if entry.get("donated"):
-                return JSONResponse({"error": "errorAlreadyDonated", "i18n_key": "errorAlreadyDonated"}, status_code=400)
-            
-            # Download opus audio file
-            opus_filename = f"{results_id}.opus"
-            opus_file_id = await file_storage_backend.find_file_by_name(opus_filename, user_identifier, folder=folder)
-            opus_content = None
-            if opus_file_id:
-                opus_content = await file_storage_backend.download_file_bytes(opus_file_id, user_identifier)
-            
-            if not opus_content:
-                return JSONResponse({"error": "errorDonateNoAudio", "i18n_key": "errorDonateNoAudio"}, status_code=404)
-            
-            # Download transcript json.gz
-            json_filename = f"{results_id}.json.gz"
-            json_file_id = await file_storage_backend.find_file_by_name(json_filename, user_identifier, folder=folder)
-            transcript_content = None
-            if json_file_id:
-                transcript_content = await file_storage_backend.download_file_bytes(json_file_id, user_identifier)
-            
-            if not transcript_content:
-                return JSONResponse({"error": "errorDonateNoTranscript", "i18n_key": "errorDonateNoTranscript"}, status_code=404)
-            
-            # Download edits if they exist (optional)
-            edits_filename = f"{results_id}.edits.json.gz"
-            edits_file_id = await file_storage_backend.find_file_by_name(edits_filename, user_identifier, folder=folder)
-            edits_content = None
-            if edits_file_id:
-                edits_content = await file_storage_backend.download_file_bytes(edits_file_id, user_identifier)
-            
-            # Create uploads directory if it doesn't exist
-            uploads_dir = Path(args.data_dir or ".") / "uploads"
-            uploads_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Create desc.json with metadata
-            submission_time = datetime.utcnow().isoformat() + "Z"
-            desc_data = {
-                "user_email": user_email,
-                "submitted_at": submission_time,
-                "checkbox_confirmed": checkbox_confirmed,
-                "original_filename": entry.get("source_filename", "unknown"),
-                "results_id": results_id,
-                "language": entry.get("language", "he"),
-            }
-            desc_json = json.dumps(desc_data, ensure_ascii=False, indent=2).encode('utf-8')
-            desc_filename = f"{results_id}.desc.json"
-            
-            # Create tar file (in memory for local mode, on disk otherwise)
-            tar_filename = f"{results_id}.tar"
-            tar_buffer = io.BytesIO()
-            
-            with tarfile.open(fileobj=tar_buffer, mode="w") as tar:
-                # Add opus file
-                opus_info = tarfile.TarInfo(name=opus_filename)
-                opus_info.size = len(opus_content)
-                tar.addfile(opus_info, io.BytesIO(opus_content))
-                
-                # Add transcript (gzipped json)
-                json_info = tarfile.TarInfo(name=json_filename)
-                json_info.size = len(transcript_content)
-                tar.addfile(json_info, io.BytesIO(transcript_content))
-                
-                # Add edits if they exist
-                if edits_content:
-                    edits_info = tarfile.TarInfo(name=edits_filename)
-                    edits_info.size = len(edits_content)
-                    tar.addfile(edits_info, io.BytesIO(edits_content))
-                
-                # Add desc.json inside the tar
-                desc_info = tarfile.TarInfo(name=desc_filename)
-                desc_info.size = len(desc_json)
-                tar.addfile(desc_info, io.BytesIO(desc_json))
-            
-            tar_content = tar_buffer.getvalue()
-            
-            # Update TOC to mark as donated
-            toc_data["entries"][entry_index]["donated"] = True
-            
-            # Upload updated TOC
-            success = await upload_toc(refresh_token, toc_data, user_email=user_email, folder=folder)
-            
-            if not success:
-                return JSONResponse({"error": "errorTocUpdateFailed", "i18n_key": "errorTocUpdateFailed"}, status_code=500)
-            
-            # In local mode, return the tar file as a download
-            if in_local_mode:
-                logging.info(f"{user_email}: Donated data for results_id {results_id} (download)")
-                return Response(
-                    content=tar_content,
-                    media_type="application/x-tar",
-                    headers={
-                        "Content-Disposition": f'attachment; filename="{tar_filename}"',
-                        "X-Donation-Success": "true",
-                    },
-                )
-            
-            # In non-local mode, save to uploads directory
-            uploads_dir = Path(args.data_dir or ".") / "uploads"
-            uploads_dir.mkdir(parents=True, exist_ok=True)
-            
-            tar_path = uploads_dir / tar_filename
-            with open(tar_path, "wb") as f:
-                f.write(tar_content)
-            
-            # Write desc.json separately (not in tar, as specified for non-local mode)
-            desc_path = uploads_dir / desc_filename
-            with open(desc_path, "wb") as f:
-                f.write(desc_json)
-        
-        logging.info(f"{user_email}: Donated data for results_id {results_id}")
-        return JSONResponse({"success": True})
-        
-    except Exception as e:
-        logging.error(f"Error donating data: {e}")
-        traceback.print_exc()
-        return JSONResponse({"error": "errorInternalServer", "i18n_key": "errorInternalServer"}, status_code=500)
+    async with get_toc_lock(user_email, folder):
+        toc_data = await download_toc(refresh_token, user_email=user_email, folder=folder)
+        entries = (toc_data or {}).get("entries") or []
+        entry = next((e for e in entries if e.get("results_id") == results_id), None)
+        if entry is None:
+            return JSONResponse({"error": "errorFileNotInToc", "i18n_key": "errorFileNotInToc"}, status_code=404)
+        if entry.get("shared_code"):
+            return JSONResponse({"error": "errorAlreadyShared", "i18n_key": "errorAlreadyShared",
+                                 "code": entry["shared_code"]}, status_code=409)
+        duration = float(entry.get("duration_seconds") or 0)
+        too_long = shared_files.too_long(duration)
+        if too_long:
+            return JSONResponse(too_long, status_code=too_long["status_code"])
+        transcript = await read(f"{results_id}.json.gz")
+        audio = await read(f"{results_id}.opus")
+        if not transcript or not audio:
+            key = "errorShareNoAudio" if transcript else "errorShareNoTranscript"
+            return JSONResponse({"error": key, "i18n_key": key}, status_code=404)
+        results = json.loads(gzip.decompress(transcript)).get("results") or []
+        edits = await read(f"{results_id}.edits.json.gz")
+        try:
+            overlay = shared_files.checked_overlay(json.loads(gzip.decompress(edits)) if edits else {}, len(results))
+        except ValueError as e:
+            logger.warning("%s: the edits of %s cannot be shared: %s", user_email, results_id, e)
+            return JSONResponse({"error": "errorEditsInvalid", "i18n_key": "errorEditsInvalid"}, status_code=400)
+        work = tempfile.mkdtemp(prefix="share-")
+        try:
+            opus_path = os.path.join(work, "audio.opus")
+            with open(opus_path, "wb") as f:
+                f.write(audio)
+            del audio
+            code = await shared_files.create_shared(
+                db, email=user_email, filename=entry.get("source_filename") or "recording",
+                language=entry.get("language") or "he", duration=duration, origin="drive", opus_path=opus_path,
+                results=results, overlay=overlay, rights_confirmed_at=int(time.time()),
+            )
+        except Exception as e:
+            logger.error("%s: sharing %s failed: %r", user_email, results_id, e)
+            return JSONResponse({"error": "errorServerBusy", "i18n_key": "errorServerBusy"}, status_code=503)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        entry["shared_code"] = code
+        if not await upload_toc(refresh_token, toc_data, user_email=user_email, folder=folder):
+            # Shared all the same; only the entry does not show it yet.
+            logger.error("%s: shared %s as %s, but its entry was not updated", user_email, results_id, code)
+    log_message(f"{user_email}: shared transcript {results_id} as {code}")
+    return JSONResponse({"code": code})
 
 
 @app.get("/login")
@@ -3281,7 +3205,7 @@ async def get_quota(request: Request):
 
     return JSONResponse({
         "remainingMinutes": remaining_minutes,
-        "maxMinutesPerWeek": MAX_MINUTES_PER_WEEK
+        "maxMinutesPerWeek": user_bucket.max_seconds / 60
     })
 
 
@@ -4093,7 +4017,7 @@ async def upload_file(
         return JSONResponse({"error": "errorRunpodKeyUnreadable", "i18n_key": "errorRunpodKeyUnreadable"}, status_code=503)
 
     if is_shared:
-        refused = await shared_files.upload_refusal(db, user_email, str(rights_confirmed).lower() == "true")
+        refused = shared_files.upload_refusal(user_email, str(rights_confirmed).lower() == "true")
         if refused:
             log_message(f"{user_email}: Shared upload refused (job_id={job_id})")
             return refused
@@ -4672,8 +4596,8 @@ async def validate_upload_request_metadata(
     shared: bool,
 ) -> tuple[Optional[dict], Optional[JSONResponse]]:
     """Whether this upload may go ahead. A shared file (shared_files.py) goes to
-    ivrit.ai's storage, so the checks of the user's own Drive, own files and own
-    choices do not apply to it; shared_files.upload_refusal checks its own."""
+    ivrit.ai's storage, so the checks of the user's own Drive do not apply to it;
+    shared_files.upload_refusal checks its own."""
     if in_hiatus_mode:
         return None, JSONResponse({"error": "errorServiceUnavailable", "i18n_key": "errorServiceUnavailable"}, status_code=503)
 
@@ -4685,8 +4609,7 @@ async def validate_upload_request_metadata(
     if not shared and await db.get_local_only(user_email):
         return None, JSONResponse({"error": "errorLocalOnly", "i18n_key": "errorLocalOnly"}, status_code=403)
 
-    # A shared file runs on ivrit.ai's GPUs, whatever key the uploader has of their own.
-    normalized_runpod_token = "" if shared else get_session_runpod_token(request)
+    normalized_runpod_token = get_session_runpod_token(request)
     has_private_credentials = bool(normalized_runpod_token)
 
     # Determine batch limit for this user
@@ -4714,7 +4637,7 @@ async def validate_upload_request_metadata(
                 transcoding_count += 1
 
     total_active = active_job_count + transcoding_count
-    if not shared and total_active >= user_batch_limit:
+    if total_active >= user_batch_limit:
         return None, JSONResponse({"error": "errorBatchLimitReached", "i18n_key": "errorBatchLimitReached"}, status_code=400)
 
     # Reached from /upload/precheck too, so the client learns the server is busy
@@ -4844,7 +4767,7 @@ async def precheck_upload(request: Request):
 
     shared = body.get("shared") is True
     if shared:
-        refused = await shared_files.upload_refusal(db, user_email, body.get("rights_confirmed") is True)
+        refused = shared_files.upload_refusal(user_email, body.get("rights_confirmed") is True)
         if refused:
             return refused
 
@@ -4935,13 +4858,9 @@ async def handle_failed_job(job_desc, consumed_seconds, failure_reason):
     Never raises: this runs from transcribe_job's cleanup path, where the job has
     already failed and there is nothing left to salvage by propagating.
 
-    A shared file's job is not the uploader's own: its hours go back to their
-    balance, and the reason is kept with the file, not in their library.
+    A shared file's quota comes back as any file's; its reason is kept with the
+    file, not in the user's library.
     """
-    if job_desc.get("shared_id"):
-        await shared_files.job_failed(db, shared_id=job_desc.shared_id, email=job_desc.user_email,
-                                      duration=job_desc.duration, reason=failure_reason)
-        return
     # Zero for jobs on the user's own RunPod credentials, which never touch the
     # quota in the first place — there is nothing to give back to them. In hub mode
     # the hub charged the job, and refunds it when the credit comes back failed.
@@ -4969,6 +4888,10 @@ async def handle_failed_job(job_desc, consumed_seconds, failure_reason):
             logger.error(f"Failed to refund quota for job {job_desc.id}: {e}")
     else:
         refunded = False
+
+    if job_desc.get("shared_id"):
+        await shared_files.job_failed(db, shared_id=job_desc.shared_id, reason=failure_reason)
+        return
 
     toc_entry = {
         # A real id, so the entry can be dismissed through /appdata/delete like any
@@ -5245,9 +5168,7 @@ async def transcribe_job(job_desc, hub_entry=None):
             await shared_files.restore_audio(job_desc.shared_id, temp_file_path)
             temp_files[job_id] = temp_file_path
 
-        if job_desc.get("shared_id"):
-            log_message(f"{job_desc.user_email}: shared file {job_desc.shared_id}, charged to the uploader's balance")
-        elif not job_desc.uses_custom_runpod and not HUB_MODE:
+        if not job_desc.uses_custom_runpod and not HUB_MODE:
             user_bucket = await get_user_quota(job_desc.user_email)
             user_bucket.consume(duration)
             await db.save_quota(
@@ -5715,22 +5636,12 @@ async def rebuild_job_desc(grant: dict):
     if not email:
         return None
     duration = float(spec.get("duration") or 0)
-    if spec.get("shared_id"):
-        # A shared file needs nothing of its uploader's: its audio is in the bucket.
-        path = spec.get("path")
-        if path and os.path.exists(path):
-            temp_files[grant["job_id"]] = path
-        return box.Box(
-            qtime=time.time(), utime=time.time(), id=grant["job_id"], filename=spec.get("filename"),
-            user_email=email, duration=duration, runpod_token="", uses_custom_runpod=False,
-            language=spec.get("language") or "he", refresh_token=None, save_audio=True,
-            job_type=SHORT if duration <= SHORT_JOB_THRESHOLD else LONG, folder=None, origin=None,
-            shared_id=spec["shared_id"],
-        )
-    refresh_token = await stored_refresh_token(email)
-    if not refresh_token:
-        return None
     byok = grant["lane"] == "byok"
+    refresh_token = await stored_refresh_token(email)
+    # A shared file's transcript goes to the bucket, not Drive: it needs the user's
+    # grant only to read their own RunPod key.
+    if not refresh_token and (byok or not spec.get("shared_id")):
+        return None
     runpod_token = ""
     if byok:
         try:
@@ -5751,6 +5662,7 @@ async def rebuild_job_desc(grant: dict):
         job_type=PRIVATE if byok else (SHORT if duration <= SHORT_JOB_THRESHOLD else LONG),
         folder=spec.get("folder"),
         origin=spec.get("origin"),
+        shared_id=spec.get("shared_id"),
     )
 
 
@@ -5947,6 +5859,64 @@ if APP_SITE:
                 return None
         return None
 
+    @app.post("/shared/device", include_in_schema=False)
+    async def share_device_transcript(request: Request):
+        """A transcript kept on the user's device shared with ivrit.ai (shared_files.py):
+        multipart meta {filename, language, duration_seconds, engine, rights_confirmed},
+        results (as /appdata/local takes them), audio, and edits (the editor's overlay,
+        optional). Shared as it is; nothing is transcribed again."""
+        email = await app_user(request)
+        form = await request.form()
+        try:
+            meta = json.loads(form.get("meta") or "{}")
+        except ValueError:
+            meta = None
+        if not isinstance(meta, dict):
+            return JSONResponse({"error": "errorShareFailed", "i18n_key": "errorShareFailed"}, status_code=400)
+        refused = shared_files.upload_refusal(email, meta.get("rights_confirmed") is True)
+        if refused:
+            return refused
+        results_file, audio = form.get("results"), form.get("audio")
+        if meta.get("engine") not in LOCAL_ENGINES or results_file is None or not hasattr(audio, "read"):
+            return JSONResponse({"error": "errorShareFailed", "i18n_key": "errorShareFailed"}, status_code=400)
+        results = checked_local_results(await results_file.read())
+        try:
+            duration = max(0.0, float(meta.get("duration_seconds") or 0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        too_long = shared_files.too_long(duration)
+        if results is None or not duration or too_long:
+            return JSONResponse(too_long or {"error": "errorShareFailed", "i18n_key": "errorShareFailed"},
+                                status_code=too_long["status_code"] if too_long else 400)
+        edits_file = form.get("edits")
+        try:
+            overlay = shared_files.checked_overlay(
+                json.loads(await edits_file.read()) if edits_file is not None else {}, len(results))
+        except ValueError:
+            return JSONResponse({"error": "errorEditsInvalid", "i18n_key": "errorEditsInvalid"}, status_code=400)
+        work = tempfile.mkdtemp(prefix="share-")
+        try:
+            source = os.path.join(work, "audio")
+            with open(source, "wb") as f:
+                while chunk := await audio.read(1024 * 1024):
+                    f.write(chunk)
+            opus_path = os.path.join(work, "audio.opus")
+            if not await transcode_to_opus(source, opus_path, duration_hint=duration):
+                return JSONResponse({"error": "errorShareFailed", "i18n_key": "errorShareFailed"}, status_code=400)
+            filename = os.path.basename(str(meta.get("filename") or "recording"))[:255] or "recording"
+            code = await shared_files.create_shared(
+                db, email=email, filename=filename, language=str(meta.get("language") or "he")[:8], duration=duration,
+                origin="device",
+                opus_path=opus_path, results=results, overlay=overlay, rights_confirmed_at=int(time.time()),
+            )
+        except Exception as e:
+            logger.error("%s: sharing a transcript from the device failed: %r", email, e)
+            return JSONResponse({"error": "errorServerBusy", "i18n_key": "errorServerBusy"}, status_code=503)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        log_message(f"{email}: shared a transcript from the device as {code}")
+        return JSONResponse({"code": code})
+
     @app.get("/settings", include_in_schema=False)
     async def get_settings(request: Request):
         """The user's choices, and whether this server can reach their Drive."""
@@ -6100,7 +6070,7 @@ if APP_SITE:
 
 # Last: the app's pages answer whatever path no route above claims.
 if APP_SITE:
-    shared_files.install(app, db, app_user)
+    shared_files.install(app, db, app_user, WeeklyQuota())
     app_site.install_routes(app, GOOGLE_CLIENT_ID)
     bench.install(app, db)
     app_site.mount_pages(app)

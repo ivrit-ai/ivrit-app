@@ -304,9 +304,7 @@ class Database:
             await self.execute(f"DELETE FROM {table} WHERE user_email = ?", user_email)
         took_part = await self.fetchrow(
             "SELECT 1 AS yes FROM shared_versions WHERE saved_by = ? UNION ALL "
-            "SELECT 1 FROM shared_files WHERE uploader_email = ? UNION ALL "
-            "SELECT 1 FROM shared_hours_grants WHERE email = ? LIMIT 1",
-            user_email,
+            "SELECT 1 FROM shared_files WHERE uploader_email = ? LIMIT 1",
             user_email,
             user_email,
         )
@@ -316,83 +314,28 @@ class Database:
             await self.execute(
                 "UPDATE shared_files SET uploader_email = ? WHERE uploader_email = ?", pseudonym, user_email
             )
-            await self.execute("UPDATE shared_hours_grants SET email = ? WHERE email = ?", pseudonym, user_email)
-        for table in ("uploaders", "shared_balance", "pseudonyms"):
+        for table in ("quota_caps", "pseudonyms"):
             await self.execute(f"DELETE FROM {table} WHERE email = ?", user_email)
 
-    # ---- shared files: uploaders ----
+    # ---- quota caps that admins set (the bucket itself is the hub's, or quota_buckets) ----
 
-    async def add_uploader(self, email: str, added_by: str, added_at: int):
+    async def set_quota_cap(self, email: str, cap_seconds: float, note, set_by: str, set_at: int):
         await self.execute(
-            "INSERT INTO uploaders (email, added_by, added_at) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING",
+            "INSERT INTO quota_caps (email, cap_seconds, note, set_by, set_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (email) DO UPDATE SET cap_seconds = excluded.cap_seconds, note = excluded.note, "
+            "set_by = excluded.set_by, set_at = excluded.set_at",
             email,
-            added_by,
-            added_at,
-        )
-
-    async def remove_uploader(self, email: str):
-        await self.execute("DELETE FROM uploaders WHERE email = ?", email)
-
-    async def is_uploader(self, email: str) -> bool:
-        return await self.fetchrow("SELECT 1 AS yes FROM uploaders WHERE email = ?", email) is not None
-
-    async def list_uploaders(self) -> list:
-        """Every uploader, with the hours left on their balance."""
-        return await self.fetch(
-            "SELECT u.email, u.added_by, u.added_at, COALESCE(b.seconds_remaining, 0) AS seconds_remaining "
-            "FROM uploaders u LEFT JOIN shared_balance b ON b.email = u.email ORDER BY u.added_at"
-        )
-
-    # ---- shared files: the uploader's balance ----
-
-    async def get_balance(self, email: str) -> float:
-        row = await self.fetchrow("SELECT seconds_remaining FROM shared_balance WHERE email = ?", email)
-        return float(row["seconds_remaining"]) if row else 0.0
-
-    async def charge_balance(self, email: str, seconds: float, at: int):
-        """Spend seconds from the balance, if it covers them, in one statement (two
-        uploads at once cannot both spend the same hours): what is left, or None when
-        it does not cover them."""
-        row = await self.write_returning(
-            "UPDATE shared_balance SET seconds_remaining = seconds_remaining - CAST(? AS DOUBLE PRECISION), "
-            "updated_at = ? WHERE email = ? AND seconds_remaining >= CAST(? AS DOUBLE PRECISION) "
-            "RETURNING seconds_remaining",
-            seconds,
-            at,
-            email,
-            seconds,
-        )
-        return float(row["seconds_remaining"]) if row else None
-
-    async def add_balance(self, email: str, seconds: float, at: int) -> float:
-        """Add seconds to the balance (negative takes them away, never below zero):
-        what it is now."""
-        row = await self.write_returning(
-            "INSERT INTO shared_balance (email, seconds_remaining, updated_at) "
-            "VALUES (?, CASE WHEN CAST(? AS DOUBLE PRECISION) < 0 THEN 0 ELSE CAST(? AS DOUBLE PRECISION) END, ?) "
-            "ON CONFLICT (email) DO UPDATE SET updated_at = excluded.updated_at, seconds_remaining = "
-            "CASE WHEN shared_balance.seconds_remaining + CAST(? AS DOUBLE PRECISION) < 0 THEN 0 "
-            "ELSE shared_balance.seconds_remaining + CAST(? AS DOUBLE PRECISION) END "
-            "RETURNING seconds_remaining",
-            email,
-            seconds,
-            seconds,
-            at,
-            seconds,
-            seconds,
-        )
-        return float(row["seconds_remaining"])
-
-    async def record_hours_grant(self, grant_id: str, email: str, seconds: float, granted_by: str, note, at: int):
-        await self.execute(
-            "INSERT INTO shared_hours_grants (id, email, seconds, granted_by, note, granted_at) VALUES (?, ?, ?, ?, ?, ?)",
-            grant_id,
-            email,
-            seconds,
-            granted_by,
+            cap_seconds,
             note,
-            at,
+            set_by,
+            set_at,
         )
+
+    async def remove_quota_cap(self, email: str):
+        await self.execute("DELETE FROM quota_caps WHERE email = ?", email)
+
+    async def list_quota_caps(self) -> list:
+        return await self.fetch("SELECT * FROM quota_caps ORDER BY set_at DESC")
 
     # ---- shared files: the files ----
 
@@ -404,20 +347,25 @@ class Database:
         source_filename: str,
         language: str,
         duration_seconds: float,
+        origin: str,
         created_at: int,
+        ready_at,
         rights_confirmed_at: int,
         rights_text_version: str,
     ):
         await self.execute(
             "INSERT INTO shared_files (id, code, uploader_email, source_filename, language, duration_seconds, "
-            "created_at, rights_confirmed_at, rights_text_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "origin, created_at, ready_at, rights_confirmed_at, rights_text_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             shared_id,
             code,
             uploader_email,
             source_filename,
             language,
             duration_seconds,
+            origin,
             created_at,
+            ready_at,
             rights_confirmed_at,
             rights_text_version,
         )

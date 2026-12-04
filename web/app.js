@@ -1697,9 +1697,10 @@ const transcriptionHost = {
   server: (path, options) => server(path, options).catch((err) => {
     throw err instanceof ApiError ? new transcribeApi.ApiRefusal(err.status, err.detail) : err;
   }),
-  serverFetch: async (path) => {
+  // The response itself; or, with {method, body}, a body of any kind (a form).
+  serverFetch: async (path, { method = "GET", body } = {}) => {
     const token = await appToken();
-    const res = await fetch(path, { credentials: "same-origin", headers: token ? { authorization: `Bearer ${token}` } : {} });
+    const res = await fetch(path, { method, body, credentials: "same-origin", headers: token ? { authorization: `Bearer ${token}` } : {} });
     if (!res.ok) throw new transcribeApi.ApiRefusal(res.status, await res.json().catch(() => null));
     return res;
   },

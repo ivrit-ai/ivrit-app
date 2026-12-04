@@ -1,5 +1,6 @@
-// Files shared with ivrit.ai (server/shared_files.py): recordings an uploader gave for
-// volunteers to correct, kept in ivrit.ai's storage rather than anyone's Drive.
+// Files shared with ivrit.ai (server/shared_files.py): recordings anyone gave to its
+// dataset, with a link for volunteers to correct them by, kept in ivrit.ai's storage
+// rather than anyone's Drive.
 //
 // A shared file opens by its link (/s/<code>, which the app turns into #s/<code>) in
 // the same transcript screen as the user's own files (reader.js), from a source of its
@@ -9,9 +10,12 @@
 // whose to keep. Before the first save on any shared file, the dataset license is
 // accepted, once; it is asked as the file opens, not at the end of the work.
 //
-// Here too: the upload sheet's part for uploaders (their hours, the rights they
-// confirm), and "Shared by me", where they copy each file's link.
+// Here too: sharing - when uploading (the upload sheet's switch and the rights it
+// confirms), or a transcript one has, from the transcript screen - and "Shared by
+// me", where each file's link is copied.
 
+import * as api from "./api.js";
+import * as device from "./device.js";
 import * as reader from "./reader.js";
 import { language, serverError, tr } from "./strings.js";
 import { backToList, showScreen } from "./view.js";
@@ -30,7 +34,7 @@ export const address = (code) => `#s/${encodeURIComponent(code)}`;
 export const linkTo = (code) => `${location.origin}/s/${encodeURIComponent(code)}`;
 export const licenseUrl = () => LICENSE_URL[language()] || LICENSE_URL.he;
 
-// Who the user is to shared files: {admin, uploader, remainingHours, licenseAccepted, ...};
+// Who the user is to shared files: {email, admin, licenseAccepted, maxHours, ...};
 // nothing at all when the server has no shared files, or cannot be asked.
 export async function whoami(fresh = false) {
   if (!me || fresh) me = await host.server("/shared/whoami").catch(() => null);
@@ -165,7 +169,7 @@ function source(code, info) {
     }),
     address: () => address(code),
     canDelete: false,
-    canDonate: () => false,
+    canShare: false,
   };
 }
 
@@ -202,19 +206,24 @@ function settle(conflicts) {
 
 // ------------------------------------------------------------------ uploading
 
-// The upload sheet's part for uploaders: a switch to share the files with ivrit.ai, and,
-// when on, the rights they confirm: {node, shared(), rightsConfirmed()}. onChange(on)
-// lets the sheet hide what applies to the user's own files only.
+// The rights a sharer confirms, with the license they point at.
+function rightsText() {
+  const { el } = host;
+  return el("span", {}, [
+    el("span", { text: tr("sharedRights") }),
+    el("a", { class: "sub", href: licenseUrl(), target: "_blank", rel: "noopener", text: tr("licenseLink") }),
+  ]);
+}
+
+// The upload sheet's part: a switch to share the files with ivrit.ai, and, when on,
+// the rights confirmed: {node, shared(), rightsConfirmed()}. onChange(on) lets the
+// sheet hide what applies to the user's own files only.
 export function uploadChoice(onChange) {
   const { el } = host;
   const on = el("input", { type: "checkbox" });
   // Required only while sharing: the form checks it then, and only then.
   const rights = el("input", { type: "checkbox" });
-  const rightsRow = el("label", { class: "tr-check", hidden: true }, [rights, el("span", {}, [
-    el("span", { text: tr("sharedRights") }),
-    el("a", { class: "sub", href: licenseUrl(), target: "_blank", rel: "noopener", text: tr("licenseLink") }),
-  ])]);
-  const hours = me?.remainingHours ?? 0;
+  const rightsRow = el("label", { class: "tr-check", hidden: true }, [rights, rightsText()]);
   on.addEventListener("change", () => {
     rightsRow.hidden = !on.checked;
     rights.required = on.checked;
@@ -223,11 +232,68 @@ export function uploadChoice(onChange) {
   const node = el("div", { class: "stack tr-shared-choice" }, [
     el("label", { class: "tr-check" }, [on, el("span", {}, [
       el("span", { text: tr("sharedUpload") }),
-      el("span", { class: "sub", text: tr(hours > 0 ? "sharedUploadSub" : "sharedNoHours", { hours: hours.toFixed(1), max: (me?.maxHours ?? 0).toFixed(1) }) }),
+      el("span", { class: "sub", text: tr("sharedUploadSub", { max: (me?.maxHours ?? 0).toFixed(1) }) }),
     ])]),
     rightsRow,
   ]);
   return { node, shared: () => on.checked, rightsConfirmed: () => rights.checked };
+}
+
+// ------------------------------------------------------------------ sharing a transcript one has
+
+// A transcript of the user's own (in Drive, or on this device), shared as it is, its
+// edits so far its first version; then its link, to copy. done() once it is shared.
+export function shareSheet(id, folder, entry, done) {
+  const { el } = host;
+  const rights = el("input", { type: "checkbox" });
+  const send = el("button", { class: "btn primary", type: "button", disabled: true, text: tr("share") });
+  rights.addEventListener("change", () => (send.disabled = !rights.checked));
+  send.addEventListener("click", async () => {
+    send.disabled = true;
+    try {
+      const { code } = api.isDevice() ? await fromDevice(id, entry) : await api.share(id, folder);
+      entry.shared_code = code;
+      host.sheet.close();
+      done();
+      shared(code);
+    } catch (err) {
+      host.toast(serverError(err.data, "sharedShareError"));
+      send.disabled = false;
+    }
+  });
+  host.sheet.open(tr("shareTitle"), el("div", { class: "stack" }, [
+    el("p", { text: tr("shareText") }),
+    el("label", { class: "tr-check" }, [rights, rightsText()]),
+    el("div", { class: "row end" }, [send]),
+  ]));
+}
+
+// What this device keeps of a transcript, to the server: as moving it to Drive sends it
+// (view.js), with its edits; signed in by the app's session, since there is no Drive.
+async function fromDevice(id, entry) {
+  const [doc, edits, audio] = await Promise.all([device.results(id), device.edits(id), device.audioBlob(id)]);
+  const form = new FormData();
+  form.append("meta", JSON.stringify({
+    filename: entry.source_filename, language: entry.language, duration_seconds: entry.duration_seconds,
+    engine: entry.engine, rights_confirmed: true,
+  }));
+  const packed = await new Response(new Blob([JSON.stringify(doc?.results || [])]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  form.append("results", packed, "results.json.gz");
+  if (edits) form.append("edits", new Blob([JSON.stringify(edits)], { type: "application/json" }), "edits.json");
+  form.append("audio", audio, "audio");
+  const answer = await (await host.serverFetch("/shared/device", { method: "POST", body: form })).json();
+  await device.setSharedCode(id, answer.code);
+  return answer;
+}
+
+// Shared: its link, to copy now.
+function shared(code) {
+  const { el } = host;
+  host.sheet.open(tr("sharedDoneTitle"), el("div", { class: "stack" }, [
+    el("p", { text: tr("sharedDoneText") }),
+    el("p", { class: "tr-link", dir: "ltr", text: linkTo(code) }),
+    el("div", { class: "row end" }, [el("button", { class: "btn primary", type: "button", text: tr("sharedCopyLink"), onclick: () => copyLink(code) })]),
+  ]));
 }
 
 // ------------------------------------------------------------------ shared by me

@@ -1,11 +1,12 @@
 """Shared files: recordings ivrit.ai keeps in its own storage for volunteers to correct.
 
-An uploader (an admin, ADMIN_EMAILS, or someone an admin added) uploads a file as
-shared. It is transcribed through the usual pipeline, on Eliezer's edges when the
-hub has room for it (a background job: never on RunPod, never ahead of anyone's own
-file), and charged to the uploader's balance of hours, which admins top up; not to
-their weekly quota. Its audio, its transcript and every saved correction live in the
-app's bucket (the S3_* variables xhost gives the app), never in anyone's Drive.
+Anyone signed in can share a recording with ivrit.ai: a contribution to its dataset,
+and a link others can correct it by. Either when uploading it (transcribed as any
+file is, in the same queue and charged to the same weekly quota), or afterwards, a
+transcript they already have in Drive or on their device, as it is (create_shared;
+nothing is transcribed again). Its audio, its transcript and every saved correction
+live in the app's bucket (the S3_* variables xhost gives the app), never in anyone's
+Drive.
 
 Each file has a link, /s/<code>. Anyone signed in who has the link can open the file
 in the transcript screen and correct it, once they accepted the dataset license.
@@ -18,9 +19,10 @@ The bucket is private to xhost, so the server serves the audio itself: to RunPod
 the edges through /download/<job_id> (app.py), to the transcript screen through
 /shared/<code>/audio, a link signed for an hour.
 
-Admins export files to another bucket (EXPORT_S3_*): per file, the audio, the
-transcript, the latest edits, the version history and the consents, named as
-donate_data names them, people by pseudonym only.
+Admins (ADMIN_EMAILS) turn links off, replace them, raise someone's weekly quota cap,
+and export files to another bucket (EXPORT_S3_*): per file, the audio, the
+transcript, the latest edits, the version history and the consents, named as Donate
+named them (<id>.opus, <id>.json.gz, ...), people by pseudonym only.
 
 docs/shared-files.md has the decisions behind this.
 """
@@ -53,7 +55,7 @@ ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").sp
 # slow down on much longer ones (docs/shared-files.md).
 MAX_SECONDS = float(os.environ.get("SHARED_MAX_HOURS", "3")) * 3600
 
-# What an uploader confirms and what an editor accepts: both point at the ivrit.ai
+# What a sharer confirms and what an editor accepts: both point at the ivrit.ai
 # license, v2. A new wording gets a new version, and everyone is asked again.
 RIGHTS_VERSION = "ivrit-v2-2024-10-01"
 LICENSE_VERSION = "ivrit-v2-2024-10-01"
@@ -221,10 +223,6 @@ def is_admin(email: Optional[str]) -> bool:
     return bool(email) and person(email) in ADMIN_EMAILS
 
 
-async def is_uploader(db, email: Optional[str]) -> bool:
-    return bool(email) and (is_admin(email) or await db.is_uploader(person(email)))
-
-
 def hours(seconds: float) -> float:
     return round(seconds / 3600, 2)
 
@@ -353,53 +351,48 @@ async def overlay_at(db, shared_id: str, version: int) -> dict:
 # --- the upload's part (called from app.py's upload path)
 
 
-async def upload_refusal(db, email: Optional[str], rights_confirmed: bool) -> Optional[JSONResponse]:
-    """Why this person may not upload a shared file now, or None. The file's length
-    is checked once it is known (prepare_job)."""
+def upload_refusal(email: Optional[str], rights_confirmed: bool) -> Optional[JSONResponse]:
+    """Why this upload may not be shared, or None. The file's length is checked once
+    it is known (prepare_job)."""
     if not enabled():
         return refusal("errorSharedUnavailable", 503)
-    if not await is_uploader(db, email):
-        return refusal("errorNotUploader", 403)
+    if not email:
+        return refusal("errorNotAuthenticated", 401)
     if not rights_confirmed:
         return refusal("errorRightsRequired", 400)
-    if await db.get_balance(person(email)) <= 0:
-        return refusal("errorSharedHours", 402, remaining_hours=0)
     return None
 
 
-async def prepare_job(db, *, email: str, duration: float, audio_path: str):
+def too_long(duration: float) -> Optional[dict]:
+    """The refusal of a file too long to share, or None."""
+    if duration <= MAX_SECONDS:
+        return None
+    return {
+        "error": "errorSharedTooLong",
+        "i18n_key": "errorSharedTooLong",
+        "status_code": 413,
+        "i18n_vars": {"maxHours": hours(MAX_SECONDS), "fileHours": hours(duration)},
+    }
+
+
+async def prepare_job(*, duration: float, audio_path: str):
     """A transcoded shared upload, before it is queued: its length checked, its audio
-    in the bucket, its hours charged. (True, shared_id) or (False, error payload);
-    on refusal nothing is left behind."""
-    email = person(email)
-    if duration > MAX_SECONDS:
-        return False, {
-            "error": "errorSharedTooLong",
-            "i18n_key": "errorSharedTooLong",
-            "status_code": 413,
-            "i18n_vars": {"maxHours": hours(MAX_SECONDS), "fileHours": hours(duration)},
-        }
-    if await db.charge_balance(email, duration, int(time.time())) is None:
-        remaining = await db.get_balance(email)
-        return False, {
-            "error": "errorSharedHours",
-            "i18n_key": "errorSharedHours",
-            "status_code": 402,
-            "i18n_vars": {"remainingHours": hours(remaining), "fileHours": hours(duration)},
-        }
+    in the bucket. (True, shared_id) or (False, error payload); on refusal nothing is
+    left behind."""
+    refused = too_long(duration)
+    if refused:
+        return False, refused
     shared_id = str(uuid.uuid4())
     try:
         await store.put_file(audio_key(shared_id), audio_path, "audio/ogg")
     except Exception as e:
         logger.error("Could not keep shared audio %s: %r", shared_id, e)
-        await db.add_balance(email, duration, int(time.time()))
         return False, {"error": "errorServerBusy", "i18n_key": "errorServerBusy", "status_code": 503}
     return True, shared_id
 
 
-async def abandon_job(db, *, shared_id: str, email: str, duration: float):
-    """A prepared upload that was not queued after all: its hours back, its audio gone."""
-    await db.add_balance(person(email), duration, int(time.time()))
+async def abandon_job(shared_id: str):
+    """A prepared upload that was not queued after all: its audio gone."""
     try:
         await store.delete(audio_key(shared_id))
     except Exception as e:
@@ -411,6 +404,7 @@ async def commit_job(
 ) -> str:
     """The queued job's file, recorded: its link's code."""
     code = secrets.token_urlsafe(12)
+    now = int(time.time())
     await db.add_shared_file(
         shared_id,
         code,
@@ -418,7 +412,9 @@ async def commit_job(
         filename,
         language,
         duration,
-        int(time.time()),
+        "upload",
+        now,
+        None,
         rights_confirmed_at,
         RIGHTS_VERSION,
     )
@@ -452,20 +448,90 @@ async def store_results(
         "toc_version": os.environ.get("TOC_VER", "1.0"),
         "results": results,
     }
-    await store.put_bytes(
-        results_key(shared_id), gzip.compress(json.dumps(payload).encode("utf-8")), "application/gzip"
-    )
+    await put_results(shared_id, payload)
     await db.set_shared_ready(shared_id, int(time.time()))
 
 
-async def job_failed(db, *, shared_id: str, email: str, duration: float, reason: Optional[str]):
-    """A job that will bring no transcript: its hours back, and the reason, for the
-    uploader. Never raises (it runs on the job's failure path)."""
+async def put_results(shared_id: str, payload: dict):
+    await store.put_bytes(
+        results_key(shared_id), gzip.compress(json.dumps(payload).encode("utf-8")), "application/gzip"
+    )
+
+
+async def job_failed(db, *, shared_id: str, reason: Optional[str]):
+    """A job that will bring no transcript: the reason, for the person who shared it
+    (the quota it was charged comes back as any failed file's does). Never raises (it
+    runs on the job's failure path)."""
     try:
-        await db.add_balance(person(email), duration, int(time.time()))
         await db.set_shared_failed(shared_id, reason or "errorTranscriptionFailed")
     except Exception as e:
         logger.error("Recording the failure of shared file %s failed: %r", shared_id, e)
+
+
+async def create_shared(
+    db,
+    *,
+    email: str,
+    filename: str,
+    language: str,
+    duration: float,
+    origin: str,
+    opus_path: str,
+    results: list,
+    overlay: dict,
+    rights_confirmed_at: int,
+) -> str:
+    """A transcript someone already has (in Drive, or on their device), shared as it
+    is: its audio and transcript into the bucket, its edits so far as the first
+    version. Its link's code. On failure nothing is left behind, and it raises."""
+    email = person(email)
+    shared_id = str(uuid.uuid4())
+    now = int(time.time())
+    payload = {
+        "results_id": shared_id,
+        "source_filename": filename,
+        "language": language,
+        "duration_seconds": duration,
+        "completed_at": datetime.now(timezone.utc).isoformat(),
+        "toc_version": os.environ.get("TOC_VER", "1.0"),
+        "results": results,
+    }
+    first_version = version_key(shared_id) if overlay != empty_overlay() else None
+    keys = [audio_key(shared_id), results_key(shared_id)] + ([first_version] if first_version else [])
+    try:
+        await store.put_file(audio_key(shared_id), opus_path, "audio/ogg")
+        await put_results(shared_id, payload)
+        if first_version:
+            document = {**overlay, "version": 1, "base": 0, "saved_by": email, "saved_at": now}
+            await store.put_bytes(
+                first_version,
+                gzip.compress(json.dumps(document, ensure_ascii=False).encode("utf-8")),
+                "application/gzip",
+            )
+        code = secrets.token_urlsafe(12)
+        await db.add_shared_file(
+            shared_id,
+            code,
+            email,
+            filename,
+            language,
+            duration,
+            origin,
+            now,
+            now,
+            rights_confirmed_at,
+            RIGHTS_VERSION,
+        )
+        if first_version:
+            await db.add_shared_version(shared_id, 1, 0, first_version, email, now)
+    except Exception:
+        for key in keys:
+            try:
+                await store.delete(key)
+            except Exception as e:
+                logger.warning("Could not delete %s after a failed share: %r", key, e)
+        raise
+    return code
 
 
 # --- export
@@ -473,7 +539,7 @@ async def job_failed(db, *, shared_id: str, email: str, duration: float, reason:
 
 async def export_files(db, target: Store, shared_ids: list):
     """Each file to the export bucket, one after another, under <prefix><id>/: what
-    donate_data puts in its archive, as separate objects, plus the version history.
+    Donate put in its archive, as separate objects, plus the version history.
     A file's folder is replaced by its present state each time it is exported."""
     for shared_id in shared_ids:
         try:
@@ -562,8 +628,11 @@ def codes_from(texts: list) -> list:
 # --- the routes
 
 
-def install(app: FastAPI, db, app_user):
-    """The shared files' API. app_user(request) is who is asking (an email, or None)."""
+def install(app: FastAPI, db, app_user, quota):
+    """The shared files' API. app_user(request) is who is asking (an email, or None).
+    quota is someone's weekly quota, wherever it is kept (the hub, or this server):
+    await quota.read(email) -> {remaining_seconds, cap_seconds, custom}, and
+    await quota.set_cap(email, cap_seconds or None for the default)."""
     export_target = Store.from_env("EXPORT_S3")
     background: set = set()
 
@@ -615,14 +684,11 @@ def install(app: FastAPI, db, app_user):
         email = await signed_in(request)
         if not email:
             return signed_out()
-        uploader = enabled() and await is_uploader(db, email)
         return no_store(
             {
                 "email": email,
                 "enabled": enabled(),
-                "admin": enabled() and is_admin(email),
-                "uploader": uploader,
-                "remainingHours": hours(await db.get_balance(email)) if uploader else 0,
+                "admin": is_admin(email),
                 "maxHours": hours(MAX_SECONDS),
                 "licenseAccepted": await db.get_consent(email, LICENSE_KIND, LICENSE_VERSION) is not None,
                 "licenseVersion": LICENSE_VERSION,
@@ -836,67 +902,71 @@ def install(app: FastAPI, db, app_user):
         text = str(text or "").strip().lower()
         return text if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", text) and len(text) <= 254 else None
 
-    @app.get("/admin/uploaders", include_in_schema=False)
-    async def uploaders(request: Request):
+    async def numbers(email: str) -> dict:
+        q = await quota.read(email)
+        return {
+            "email": email,
+            "remaining_hours": hours(q["remaining_seconds"]),
+            "cap_hours": hours(q["cap_seconds"]),
+            "custom": bool(q["custom"]),
+        }
+
+    @app.get("/admin/quota", include_in_schema=False)
+    async def quota_caps(request: Request):
+        """The caps admins raised, each with where its bucket stands now."""
         _, answer = await admin(request)
         if answer:
             return answer
-        rows = await db.list_uploaders()
-        return no_store(
-            {
-                "uploaders": [
-                    {
-                        "email": r["email"],
-                        "added_by": r["added_by"],
-                        "added_at": r["added_at"],
-                        "remaining_hours": hours(r["seconds_remaining"]),
-                    }
-                    for r in rows
-                ],
-                "admins": sorted(ADMIN_EMAILS),
-            }
-        )
+        caps = []
+        for row in await db.list_quota_caps():
+            caps.append(
+                {**(await numbers(row["email"])), "note": row["note"], "set_by": row["set_by"], "set_at": row["set_at"]}
+            )
+        return no_store({"caps": caps})
 
-    @app.post("/admin/uploaders", include_in_schema=False)
-    async def add_uploader(request: Request):
-        email, answer = await admin(request)
+    @app.get("/admin/quota/{who}", include_in_schema=False)
+    async def quota_of(who: str, request: Request):
+        _, answer = await admin(request)
         if answer:
             return answer
-        who = address((await request.json() or {}).get("email"))
+        who = address(who)
         if not who:
             return refusal("errorInvalidEmail", 400)
-        await db.add_uploader(who, email, int(time.time()))
-        return no_store({"ok": True})
+        return no_store(await numbers(who))
 
-    @app.delete("/admin/uploaders/{who}", include_in_schema=False)
-    async def remove_uploader(who: str, request: Request):
-        _, answer = await admin(request)
-        if answer:
-            return answer
-        await db.remove_uploader(person(who))
-        return no_store({"ok": True})
-
-    @app.post("/admin/uploaders/{who}/hours", include_in_schema=False)
-    async def add_hours(who: str, request: Request):
-        """{hours, note?}: add to someone's balance (negative takes away, never below
-        zero). Every change is kept, with who made it and why."""
+    @app.post("/admin/quota/{who}", include_in_schema=False)
+    async def set_quota_cap(who: str, request: Request):
+        """{hours, note?}: this person's weekly cap, in place of everyone's (raising it
+        gives them the difference at once); {hours: null}: back to everyone's."""
         email, answer = await admin(request)
         if answer:
             return answer
         who = address(who)
         body = await request.json() or {}
-        try:
-            amount = float(body.get("hours"))
-        except (TypeError, ValueError):
-            amount = None
-        if not who or amount is None or not (-10_000 <= amount <= 10_000) or amount == 0:
-            return refusal("errorInvalidHours", 400)
+        amount = body.get("hours")
+        if amount is not None:
+            try:
+                amount = float(amount)
+            except (TypeError, ValueError):
+                amount = -1
+            if not (0 < amount <= 10_000):
+                return refusal("errorInvalidHours", 400)
+        if not who:
+            return refusal("errorInvalidEmail", 400)
         note = str(body.get("note") or "").strip()[:300] or None
-        now = int(time.time())
-        await db.record_hours_grant(str(uuid.uuid4()), who, amount * 3600, email, note, now)
-        remaining = await db.add_balance(who, amount * 3600, now)
-        logger.info("Shared hours: %s gave %s %+.2f hours (%s)", email, who, amount, note or "no note")
-        return no_store({"remaining_hours": hours(remaining)})
+        await quota.set_cap(who, None if amount is None else amount * 3600)
+        if amount is None:
+            await db.remove_quota_cap(who)
+        else:
+            await db.set_quota_cap(who, amount * 3600, note, email, int(time.time()))
+        logger.info(
+            "Quota cap: %s set %s's to %s (%s)",
+            email,
+            who,
+            "the default" if amount is None else f"{amount:g} hours",
+            note or "no note",
+        )
+        return no_store(await numbers(who))
 
     @app.get("/admin/shared", include_in_schema=False)
     async def all_files(request: Request):
@@ -912,6 +982,7 @@ def install(app: FastAPI, db, app_user):
                         **card(f),
                         "id": f["id"],
                         "uploader_email": f["uploader_email"],
+                        "origin": f["origin"],
                         "saved_by": f["saved_by"],
                         "exported_at": f["exported_at"],
                         "exported_version": f["exported_version"],

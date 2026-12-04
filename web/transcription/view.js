@@ -13,8 +13,9 @@
 // connected, what was kept here is offered to be moved there (moveToDrive).
 //
 // Files shared with ivrit.ai (shared.js) open here too, by their link (#s/<code>);
-// uploaders share files from the upload sheet and find them in "Shared by me", and
-// admins have their page (#admin, admin.js).
+// anyone signed in shares files from the upload sheet (or a transcript they have, from
+// its screen) and finds them in "Shared by me", and admins have their page (#admin,
+// admin.js).
 
 import * as api from "./api.js";
 import * as device from "./device.js";
@@ -259,15 +260,15 @@ function renderShell() {
   });
 }
 
-// For uploaders, "Shared by me"; for admins, their page. Nothing for anyone else, and
-// nothing at all on a server without shared files.
+// "Shared by me", for anyone signed in; for admins, their page too. Nothing at all on a
+// server without shared files.
 async function drawSharedButtons() {
   const { el, icon } = host;
   const me = await shared.whoami();
   const box = $("tr-shared-buttons");
   if (!me || !box) return;
   box.replaceChildren(...[
-    me.uploader ? el("button", { class: "icon-btn", type: "button", "aria-label": tr("sharedByMe"), title: tr("sharedByMe"), onclick: () => shared.openMine() }, [icon("share")]) : null,
+    el("button", { class: "icon-btn", type: "button", "aria-label": tr("sharedByMe"), title: tr("sharedByMe"), onclick: () => shared.openMine() }, [icon("share")]),
     me.admin ? el("button", { class: "icon-btn", type: "button", "aria-label": tr("adminTitle"), title: tr("adminTitle"), onclick: () => (location.hash = "#admin") }, [icon("admin")]) : null,
   ].filter(Boolean));
 }
@@ -779,7 +780,7 @@ let shareChoice = false;
 
 async function openNewSheet() {
   const { el, icon } = host;
-  shareChoice = Boolean((await shared.whoami())?.uploader);
+  shareChoice = Boolean(await shared.whoami());
   // On the user's devices only: the on-device model speaks Hebrew alone.
   const onDevice = Boolean(boot?.localOnly);
   const languages = onDevice
@@ -853,8 +854,9 @@ async function openNewSheet() {
   };
   select.addEventListener("change", drawWhere);
   drawWhere();
-  // Uploaders may share the files with ivrit.ai instead (with My files in Drive only):
-  // then there is no folder, no device, and the audio is always kept.
+  // Files sent to the server may be shared with ivrit.ai instead: then there is no
+  // folder, no device, and the audio is always kept. (On the device, a transcript is
+  // shared from its own screen once made.)
   const ownOnly = [];
   const sharing = shareChoice && !boot?.device && !onDevice
     ? shared.uploadChoice((on) => {
@@ -962,7 +964,6 @@ async function send(files, options) {
   // Shared files are not in My files: where their links are.
   if (sharedQueued) {
     host.toast(tr("sharedQueued", { count: sharedQueued }));
-    shared.whoami(true);
     shared.openMine();
   }
   // Something to be told about when it is done: the app may ask about notifications.

@@ -125,6 +125,12 @@ export async function hasAudio(id) {
 export const audioUrl = (id) => audioUrls.get(id) || "";
 export const audioBlob = (id) => run(["audio"], "readonly", (s) => s.audio.get(id));
 
+// Shared with ivrit.ai (shared.js): the link's code, kept with the entry.
+export async function setSharedCode(id, code) {
+  const row = await entry(id);
+  await run(["entries"], "readwrite", (s) => s.entries.put({ ...row, shared_code: code }));
+}
+
 export async function rename(id, name) {
   const row = await entry(id);
   await run(["entries", "results"], "readwrite", (s) => {

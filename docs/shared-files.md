@@ -4,28 +4,33 @@ ivrit.ai runs transcription correction campaigns with volunteers. The campaign
 itself (who works on which file, due dates, review) is managed outside the app,
 in a Google Sheet. The app does what a sheet cannot:
 
-1. **Uploaders**, a role admins grant, upload audio as a *shared file*: kept in
-   ivrit.ai's own storage, not in anyone's Drive.
+1. **Anyone signed in shares a recording with ivrit.ai**: a contribution to its
+   dataset, kept in ivrit.ai's own storage, not in anyone's Drive. Either while
+   uploading it, or afterwards, a transcript they already have (in Drive or on
+   their device), as it is.
 2. Each shared file has a **link** (`app.ivrit.ai/s/<code>`). Anyone signed in
    who opens it corrects the transcript in the usual transcript screen; every save
    is a new **version**, and nothing is ever overwritten.
-3. Admins **export** shared files to external storage for the dataset.
+3. Admins raise someone's **weekly quota cap** when a campaign needs it, and
+   **export** shared files to external storage for the dataset.
 
 No cutting audio into pieces, no file status, no assignment, no locking, no
 notifications: those stay in the sheet.
 
-## Status (2026-12-03)
+## Status (2026-12-04)
 
 Built on the `shared-files` branch: server (`server/shared_files.py`, migration
 0009), web app (`web/transcription/shared.js`, `admin.js`, the reader's sources),
-the Android app-link change (needs a Play release), and the hub's background lane
-(ivrit-ai/eliezer#7, also on eliezer-status branch `app-background-lane`, not deployed; eliezer-status
-mirrors eliezer's `status_site/`, so the change belongs upstream too). Tested with
-`server/tests/test_shared_files.py` (65 checks: the real server, Postgres, an S3
-server), `server/tests/test_shared_hub.py` (8: through the real hub with that
-branch, fake edges and RunPod) and `server/tests/test_shared_merge.py` (27). The consent texts
-(`licenseText`, `sharedRights` in `strings.js`) are drafts for ivrit.ai to
-approve.
+the Android app-link change (needs a Play release), and the hub's app partition
+and set-cap endpoint (ivrit-ai/eliezer#7, not deployed; eliezer-status mirrors
+eliezer's `status_site/`, so the change lands there too). Tested with
+`server/tests/test_shared_files.py` (the real server, Postgres, an S3 server),
+`server/tests/test_shared_hub.py` (through the real hub with that branch, fake
+edges) and `server/tests/test_shared_merge.py`. The consent texts (`licenseText`,
+`sharedRights` in `strings.js`) are drafts for ivrit.ai to approve.
+
+The first design (an uploader role with a balance of hours, and a hub lane of its
+own on the edges' idle time) was simplified after review into decisions 9-11.
 
 ## Decisions
 
@@ -49,10 +54,11 @@ approve.
    is queued; `transcribe_job` brings it back to a temporary file when the
    server's copy is gone (a deploy), so `/download` and local transcription work
    as for any job. `run_granted` does not fail it as "media lost", and
-   `rebuild_job_desc` needs no Drive grant for it.
-5. **The database row exists only once the job is queued.** Length, hours and
-   storage are checked first; a refusal at any step refunds the hours and deletes
-   the uploaded audio, so no file is ever stuck as "transcribing". (A crash between
+   `rebuild_job_desc` needs no Drive grant for it (only to read the user's own
+   RunPod key, if the job is on it).
+5. **The database row of an uploaded file exists only once its job is queued.**
+   Length and storage are checked first; a refusal at any step deletes the
+   uploaded audio, so no file is ever stuck as "transcribing". (A crash between
    the upload and the insert can leave an audio object with no row: a few MB,
    harmless.)
 6. **Every save is a write-once object; the primary key orders them.** The object
@@ -72,67 +78,74 @@ approve.
    new speaker beyond those present); names up to 100 characters, at most 100;
    text up to 10,000 characters; the body up to 2 MB. One save per person per file
    every 3 seconds, 120 an hour.
-9. **Uploaders spend a fixed balance of hours.** It starts at 0; admins add hours
-   (or take them away, never below 0), each change recorded with who, when and why
-   (`shared_hours_grants`). Uploads are charged in one statement
-   (`UPDATE ... WHERE seconds_remaining >= ? RETURNING`), so two at once cannot
-   spend the same hours; a failed job gives them back. Admins have a balance too.
-   Not a leaky bucket: nothing refills on its own.
-10. **Shared jobs run in the background, on Eliezer's edges.** They are registered
-    with the hub under their own owner (`s:<email>`, so they neither count
-    against nor show among the uploader's own files), uncharged, with
-    `background: true`. The hub's background lane grants them only from the edges
-    pool (the always-on GPUs, already paid for), only when no regular file waits,
-    and keeps them up to 7 days: never RunPod, never ahead of anyone's own file.
-    A hub without the lane treats them as any file (edges first, RunPod overflow),
-    so the app and the hub ship in either order.
-11. **Staging can share the production hub.** `HUB_APP` names an app server's
+9. **Sharing is open to everyone signed in.** There is no uploader role: a share
+   is a contribution with the rights to it confirmed (`rights_confirmed_at`,
+   `rights_text_version`), and the same limits as any file bound it.
+10. **A shared upload is transcribed as any file is.** Registered at the hub under
+    its owner (`e:<email>`), in the usual lanes, charged to their weekly quota and
+    refunded if it fails; it counts toward their batch limit, and runs on their
+    own RunPod key if they have one. Only where the transcript goes differs: to
+    the bucket, listed in "Shared by me", not in My files.
+11. **Admins raise one person's weekly cap** (`POST /admin/quota/<email>`). The cap
+    is the bucket's own (the hub's `custom_cap`, or `quota_buckets.max_seconds`
+    without a hub); raising it gives the difference at once, lowering it takes
+    away what is above it, and the refill rate stays everyone's. `quota_caps`
+    keeps the list, with who set each and why.
+12. **Share replaces Donate.** Donate wrote an archive to the server's local disk,
+    which xhost does not keep. Sharing a transcript one has copies its audio,
+    transcript and edits so far (as version 1) to the bucket, nothing transcribed
+    again and no quota spent: from Drive by `POST /appdata/share` (the entry then
+    keeps `shared_code`), from the device by `POST /shared/device` (what moving it
+    to Drive would send, signed in by the app's session). The user's own copy
+    stays theirs.
+13. **Staging can share the production hub.** `HUB_APP` names an app server's
     jobs at the hub, which grants each server only its own; production sets
     nothing. Set it on staging only once the hub has the change, or staging would
     take production's jobs.
-12. **Files are at most 3 hours** (`SHARED_MAX_HOURS`). The transcript screen
+14. **Files are at most 3 hours** (`SHARED_MAX_HOURS`). The transcript screen
     renders every sentence as its own element, which is slow on mid-range phones
     for much longer files. Raise it after the editor's upgrade.
-13. **The link is 96 random bits**, `/s/<code>` with a 16-character code checked
+15. **The link is 96 random bits**, `/s/<code>` with a 16-character code checked
     by pattern before any database read; 30 links that lead nowhere in an hour
     stop that person (429). Admins can turn a link off (410, "no longer active")
     and replace a leaked one with a new code (the old one: 404).
-14. **The license is accepted as a file opens, once per license version**
+16. **The license is accepted as a file opens, once per license version**
     (`consents`), so a volunteer never learns of it after an hour's work; saves
-    enforce it too. The uploader confirms the right to share each file
-    (`rights_confirmed_at`, `rights_text_version`).
-15. **The service worker keeps none of it.** `/shared/` and `/admin/` are never
+    enforce it too.
+17. **The service worker keeps none of it.** `/shared/` and `/admin/` are never
     cached, and `/s/` is fetched from the network (the cached app page only
     offline), so a link turned off never opens from a copy on a volunteer's phone.
-16. **Exports stream files, never an archive in memory**, to a bucket set by
-    `EXPORT_S3_*`, under `<prefix><id>/` with `donate_data`'s names:
-    `<id>.opus`, `<id>.json.gz`, `<id>.edits.json.gz` (latest), `<id>.desc.json`
-    (donate_data's fields plus the rights and the editors), `<id>.versions.json`.
-    People appear only as pseudonyms (`pseudonyms`, kept in the app's database).
-    An export always writes the file's present state; the admin page shows
-    "exported vN" and what changed since. It runs in the background; a deploy
-    that interrupts it leaves the rest unmarked, and running it again finishes.
-17. **A deleted account stays in the history under its pseudonym**: its versions,
-    files and grants are rewritten to it, its consents, balance and role deleted.
-    Takedowns of a whole file are a manual operation for now.
-18. **Restoring an earlier version waits.** Every version is kept; restoring will
+18. **Exports stream files, never an archive in memory**, to a bucket set by
+    `EXPORT_S3_*`, under `<prefix><id>/`: `<id>.opus`, `<id>.json.gz`,
+    `<id>.edits.json.gz` (latest), `<id>.desc.json` (Donate's fields plus the
+    rights and the editors), `<id>.versions.json`. People appear only as
+    pseudonyms (`pseudonyms`, kept in the app's database). An export always
+    writes the file's present state; the admin page shows "exported vN" and what
+    changed since. It runs in the background; a deploy that interrupts it leaves
+    the rest unmarked, and running it again finishes.
+19. **A deleted account stays in the history under its pseudonym**: its versions
+    and files are rewritten to it, its consents and cap deleted. Takedowns of a
+    whole file are a manual operation for now.
+20. **Restoring an earlier version waits.** Every version is kept; restoring will
     be "save version N as the new latest", through the same save.
-19. **The link opens in the apps.** iOS already claims every path
+21. **The link opens in the apps.** iOS already claims every path
     (`apple-app-site-association`). Android claims only `/`, and now `/s/` too:
     until that release is installed, Android opens links in the browser, where
     they work.
 
 ## Flows
 
-- **Admin adds an uploader:** Transcribe → the admin button (`#admin`) → add the
-  address → give it hours.
-- **Uploader shares a file:** the upload sheet's "Share with ivrit.ai" switch
-  (uploaders with My files in Drive), the rights confirmed → upload, transcode,
-  audio to the bucket, hours charged, queued at the hub as a background job, the
-  row and its code → "Shared by me" lists it, with a copy-link button once ready.
+- **Sharing an upload:** the upload sheet's "Share with ivrit.ai" switch, the
+  rights confirmed → upload, transcode, audio to the bucket, queued at the hub
+  as any file, the row and its code → "Shared by me" lists it, with a copy-link
+  button once ready.
+- **Sharing a transcript one has:** its screen → Share → the rights confirmed →
+  its link, to copy. Afterwards the screen offers "Copy link" instead.
 - **Volunteer corrects:** the link → sign in if needed → the license, once → the
   transcript and its audio → edit → save (merged with others' if they saved
   meanwhile; asked only about the same sentences).
+- **Admin raises a cap:** Transcribe → the admin button (`#admin`) → look up the
+  address → hours a week and why (or back to everyone's).
 - **Admin turns a link off, or replaces it:** the admin page, per file.
 - **Admin exports:** paste links or codes from the sheet, tick files, or all.
 
@@ -140,16 +153,18 @@ approve.
 
 | Route | What |
 |---|---|
-| `GET /shared/whoami` | `{email, enabled, admin, uploader, remainingHours, maxHours, licenseAccepted, licenseVersion}` |
+| `GET /shared/whoami` | `{email, enabled, admin, maxHours, licenseAccepted, licenseVersion}` |
 | `POST /upload` with `shared=true`, `rights_confirmed=true` | As any upload; its stream adds `{"type":"shared","code"}` |
-| `GET /shared/mine` | The uploader's files |
+| `POST /appdata/share` | `{results_id, rights_confirmed}` (a Drive transcript) → `{code}`; 409 if shared already |
+| `POST /shared/device` | multipart `meta`, `results`, `audio`, `edits` (a device transcript) → `{code}` |
+| `GET /shared/mine` | The user's shared files |
 | `GET /shared/<code>` | The file: `ready`, `version`, `audioUrl`, `licenseAccepted`; 404, 410 |
 | `GET|HEAD /shared/<code>/audio?t=` | The audio, with ranges |
 | `GET /shared/<code>/results`, `/edits` | The transcript (gzip), the latest edits with their version |
 | `POST /shared/<code>/versions` | `{base, edits, speakerNames, speakerSwaps, resolve?}` → 201 merged, 200 unchanged, 409 conflicts |
 | `POST /consents/dataset-license` | `{version}` |
-| `GET, POST /admin/uploaders`, `DELETE /admin/uploaders/<email>` | Uploaders and their hours |
-| `POST /admin/uploaders/<email>/hours` | `{hours, note}` |
+| `GET /admin/quota`, `GET /admin/quota/<email>` | Caps admins set; one person's numbers |
+| `POST /admin/quota/<email>` | `{hours, note}`, or `{hours: null}` for everyone's cap |
 | `GET /admin/shared`, `POST /admin/shared/<id>/link` | Every file; `{enabled}` or `{newCode: true}` |
 | `POST /admin/export` | `{codes: [...]}` or `{all: true}` → 202 |
 | `GET /s/<code>` | The app's page |

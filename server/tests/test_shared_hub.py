@@ -2,13 +2,13 @@
 test_hub_mode.py runs it), its fake edges and fake RunPod (from test_hub_mode.py),
 the real server with an S3 server for its bucket (moto), Postgres in Docker. Checks:
 
-a shared file's job runs on an edge, never on RunPod, and charges the hub nothing;
-with no edge taking files it waits, while another user's own file goes to RunPod;
-it does not count with, nor show among, the uploader's own files; a server killed
-while it waits, its temporary copy gone too, runs it later from the bucket; a job
+a shared file's job is queued as any of its owner's files, in the usual lane, and
+charged to their weekly quota; it does not show among their own files; a server
+killed while it waits, its temporary copy gone too, runs it later from the bucket;
+an admin raising one person's cap raises it at the hub, at once, and back; a job
 another app server (staging) registered is never granted to this one.
 
-Needs the hub's background lane and app partition (credits.py).
+Needs the hub's app partition and set-cap endpoint (credits.py).
 
     ELIEZER_DIR=<dir with status_site/> ELIEZER_PYTHON=<python with the hub's requirements> \\
         python tests/test_shared_hub.py
@@ -31,12 +31,10 @@ SERVER = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
 import test_hub_mode as stack  # noqa: E402
-from test_hub_mode import Api, FakeEdge, RunPodHandler, check, free_port, results, rp, wait_until  # noqa: E402
+from test_hub_mode import Api, FakeEdge, RunPodHandler, check, free_port, results, wait_until  # noqa: E402
 
-ADMIN, UPLOADER, OTHER = "ada@example.com", "bea@example.com", "cal@example.com"
+ADMIN, SHARER = "ada@example.com", "bea@example.com"
 SHARED = (("shared", "true"), ("rights_confirmed", "true"))
-# The hub stops counting an edge that has not leased for 90 s (edge_files.SEEN_SECONDS).
-EDGES_FORGOTTEN = 95
 
 
 def main():
@@ -91,7 +89,9 @@ def main():
         DATABASE_URL=hub_db,
         QUEUE_TOKEN="queue-token",
         APP_SERVER_TOKEN=stack.TOKEN,
-        CREDIT_POOLS="runpod=1",
+        # No RunPod: files wait for an edge, so a shared one can be left waiting.
+        CREDIT_POOLS="runpod=0",
+        FILE_QUOTA_MINUTES_PER_WEEK="1",
         CREDIT_LEASE_SECONDS="6",
         QUEUE_SWEEP_INTERVAL_SECONDS="1",
         PORT=str(hub_port),
@@ -191,12 +191,12 @@ def main():
         return path
 
     def shared_state(code):
-        status, body = api.call("GET", "/shared/mine", UPLOADER)
+        status, body = api.call("GET", "/shared/mine", SHARER)
         files = [f for f in json.loads(body)["files"] if f["code"] == code] if status == 200 else []
         return files[0] if files else None
 
     def upload_shared(name):
-        status, events, body = api.upload(UPLOADER, audio, name, extra=SHARED)
+        status, events, body = api.upload(SHARER, audio, name, extra=SHARED)
         codes = [e["code"] for e in events if e.get("type") == "shared"]
         return status, (codes[0] if codes else None), events
 
@@ -206,59 +206,24 @@ def main():
     try:
         app = start_app()
         audio = make_audio("shared.opus", 10)
-        api.call("POST", "/admin/uploaders", ADMIN, body={"email": UPLOADER})
-        api.call("POST", f"/admin/uploaders/{UPLOADER}/hours", ADMIN, body={"hours": 1})
+        quota = lambda: json.loads(api.call("GET", "/quota", SHARER)[1])  # noqa: E731
 
-        # --- on the edges, not RunPod
-        edges = [FakeEdge(hub_url, "gpu-a"), FakeEdge(hub_url, "gpu-b")]
-        time.sleep(3)
-        runs_before = rp.runs
-        status, code, events = upload_shared("on-edge.opus")
-        check("a shared upload is queued at the hub", status == 200 and code, events)
+        # --- queued as any file of theirs; waits for an edge
+        status, code, events = upload_shared("waits.opus")
+        check("anyone's shared upload is queued at the hub", status == 200 and code, events)
         job = wait_until(
             lambda: hubq.execute(
-                "SELECT owner, lane, charged FROM credit_jobs WHERE spec->>'filename' = 'on-edge.opus'"
+                "SELECT owner, lane, charged FROM credit_jobs WHERE spec->>'filename' = 'waits.opus'"
             ).fetchone(),
             10,
         )
+        check("...under its owner, in the usual lane, charged", job == (f"e:{SHARER}", "file_short", True), job)
+        check("...to their weekly quota (10 s of 60)", abs(quota()["remainingMinutes"] - 50 / 60) < 0.02, quota())
+        entries = api.toc(SHARER) or []
         check(
-            "...under its own owner, in the background lane, charged nothing",
-            job == (f"s:{UPLOADER}", "file_background", False),
-            job,
-        )
-        done = wait_until(lambda: (shared_state(code) or {}).get("ready"), 60)
-        check(
-            "...and transcribed on an edge, never on RunPod",
-            done and sum(e.runs for e in edges) >= 1 and rp.runs == runs_before,
-            (shared_state(code), [e.runs for e in edges], rp.runs - runs_before),
-        )
-        entries = api.toc(UPLOADER) or []
-        check(
-            "it is not among the uploader's own files",
-            not any(e.get("source_filename") == "on-edge.opus" for e in entries),
+            "it is not among their own files, waiting or not",
+            not any(e.get("source_filename") == "waits.opus" for e in entries),
             entries,
-        )
-
-        # --- no edge free: it waits, and others' files still go to RunPod
-        for e in edges:
-            e.stopped.set()
-        time.sleep(EDGES_FORGOTTEN)
-        status, waiting_code, _ = upload_shared("waits.opus")
-        runs_before = rp.runs
-        own = make_audio("own.opus", 6)
-        api.upload(OTHER, own, "own.opus")
-        ready_own = wait_until(lambda: stack.ready(api, OTHER, "own.opus"), 60)
-        time.sleep(3)
-        check(
-            "with no edge free, another user's own file goes to RunPod",
-            ready_own and rp.runs > runs_before,
-            (ready_own, rp.runs - runs_before),
-        )
-        state = shared_state(waiting_code) or {}
-        check(
-            "...while the shared file waits, never sent to RunPod",
-            not state.get("ready") and not state.get("failed") and rp.runs == runs_before + 1,
-            (state, rp.runs),
         )
 
         # --- the server killed while it waits, its temporary copy gone too
@@ -272,13 +237,33 @@ def main():
         app.wait(10)
         app = start_app()
         edges = [FakeEdge(hub_url, "gpu-c"), FakeEdge(hub_url, "gpu-d")]
-        done = wait_until(lambda: (shared_state(waiting_code) or {}).get("ready"), 90)
+        done = wait_until(lambda: (shared_state(code) or {}).get("ready"), 90)
         fetched = [f for e in edges for f in e.fetches]
         check(
-            "after a restart, with its temporary copy gone, it runs from the bucket on an edge",
+            "after a restart, with its temporary copy gone, it runs from the bucket",
             done and fetched and all(s == 200 for _, s in fetched),
-            (shared_state(waiting_code), fetched),
+            (shared_state(code), fetched),
         )
+
+        # --- an admin raises one person's cap, at the hub
+        status, body = api.call("POST", f"/admin/quota/{SHARER}", ADMIN, body={"hours": 0.05, "note": "campaign"})
+        answer = json.loads(body) if status == 200 else body
+        bucket = hubq.execute(
+            "SELECT cap, custom_cap FROM quota_buckets WHERE user_key = %s AND kind = 'secs_week'", (f"e:{SHARER}",)
+        ).fetchone()
+        check(
+            "an admin raises one person's cap at the hub (3 min), the difference theirs at once",
+            status == 200
+            and bucket == (180, True)
+            and quota()["maxMinutesPerWeek"] == 3
+            and abs(quota()["remainingMinutes"] - 170 / 60) < 0.02,
+            (answer, bucket, quota()),
+        )
+        status, body = api.call("GET", "/admin/quota", ADMIN)
+        caps = json.loads(body)["caps"] if status == 200 else body
+        check("...listed with what is left of it", caps and caps[0]["custom"] and caps[0]["cap_hours"] == 0.05, caps)
+        api.call("POST", f"/admin/quota/{SHARER}", ADMIN, body={"hours": None})
+        check("...and back to everyone's", quota()["maxMinutesPerWeek"] == 1, quota())
 
         # --- another app server's job is never granted here
         r = urllib_post(

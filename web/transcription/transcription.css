@@ -672,7 +672,19 @@ button.tr-who::after,
 }
 
 /* Files shared with ivrit.ai (shared.js): a link that leads nowhere yet, the
-   conflict sheet's theirs and mine, the upload sheet's switch. */
+   conflict sheet's theirs and mine, the upload sheet's switch, a new link. */
+.tr-link {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .tr-notice {
   margin-top: 14px;
 }

@@ -85,9 +85,9 @@ export const balance = notHere(() => call("/balance"));
 export const toc = here(device.toc, (folder) => (folder ? tocNow(folder) : once("toc", () => tocNow(null))));
 export const rename = here(device.rename, (resultsId, name, folder) => call(inFolder("/appdata/rename", folder), { method: "POST", body: { results_id: resultsId, new_filename: name } }));
 export const remove = here(device.remove, (resultsId, folder) => call(inFolder("/appdata/delete", folder), { method: "POST", body: { results_id: resultsId } }));
-export const donate = notHere((resultsId, folder) => call(inFolder("/appdata/donate_data", folder), { method: "POST", body: { results_id: resultsId, checkbox_confirmed: true } }));
-// Donating sends the recording to ivrit.ai: from Drive only.
-export const canDonate = () => !onDevice;
+// A transcript in Drive shared with ivrit.ai as it is (server/shared_files.py): {code}.
+// One kept on the device is sent by shared.js, from what the device has.
+export const share = notHere((resultsId, folder) => call(inFolder("/appdata/share", folder), { method: "POST", body: { results_id: resultsId, rights_confirmed: true } }));
 
 // Folders: {top, folders: [{id, name, parent}]}; made, renamed, and moved to Drive's trash.
 export const folders = here(device.folders, () => once("folders", foldersNow));

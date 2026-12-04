@@ -3,10 +3,10 @@
 (moto), and the fake RunPod of test_hub_mode.py. No hub here: the server schedules
 in its own memory (test_hub_mode.py covers shared files through the hub). Checks:
 
-roles (admins by ADMIN_EMAILS, uploaders added by them); the uploader's balance
-(none until given, charged by the file's length, refused when short, every top-up
-recorded, never below zero); a shared upload transcribed into the bucket, not the
-uploader's library or quota; its link (opened by anyone signed in, Drive or not;
+admins (by ADMIN_EMAILS); anyone sharing an upload, transcribed into the bucket (not
+their library) in the usual queue and charged to their weekly quota; a cap an admin
+raised for one person, and back; sharing a transcript one has (in Drive, or on the
+device) as it is, with its edits as the first version; its link (opened by anyone signed in, Drive or not;
 unknown, malformed, turned off, replaced); its audio by a signed link, with ranges;
 saves (the license first, checked, merged with others' by sentence, a conflict only
 for the same sentence, resolved either way, nothing overwritten); export to the
@@ -36,7 +36,7 @@ sys.path.insert(0, SERVER)
 import test_hub_mode as stack  # noqa: E402  (its fake RunPod, sessions and API helpers)
 from test_hub_mode import Api, RunPodHandler, check, free_port, results, wait_until  # noqa: E402
 
-ADMIN, UPLOADER, OTHER, VOLUNTEER, EDITOR = (
+ADMIN, SHARER, OTHER, VOLUNTEER, EDITOR = (
     "ada@example.com",
     "bea@example.com",
     "cal@example.com",
@@ -118,6 +118,7 @@ def main():
         EXPORT_S3_PREFIX="campaign/",
         ADMIN_EMAILS=f"{ADMIN.upper()}, someone@example.com",
         SHARED_MAX_HOURS="0.01",
+        TS_MAX_MINUTES_PER_WEEK="1",
     )
     env.pop("HUB_URL", None)
     env.pop("APP_SERVER_TOKEN", None)
@@ -198,51 +199,24 @@ def main():
         def value(query, *args):
             return rows(query, *args)[0][0]
 
-        # --- roles
+        # --- who is who
         check("someone signed out is asked to sign in", api.call("GET", "/shared/whoami")[0] == 401)
         status, me = get(OTHER, "/shared/whoami")
-        check(
-            "an ordinary user is neither admin nor uploader",
-            status == 200 and not me["admin"] and not me["uploader"],
-            me,
-        )
-        check("an ordinary user may not see the admins' list", get(OTHER, "/admin/uploaders")[0] == 403)
+        check("an ordinary user is no admin", status == 200 and not me["admin"] and me["enabled"], me)
+        check("an ordinary user may not see the admins' caps", get(OTHER, "/admin/quota")[0] == 403)
         status, me = get(ADMIN, "/shared/whoami")
-        check(
-            "ADMIN_EMAILS (any case, with spaces) makes an admin, who may upload",
-            status == 200 and me["admin"] and me["uploader"] and me["enabled"],
-            me,
-        )
-        check("an admin adds an uploader", post(ADMIN, "/admin/uploaders", {"email": " Bea@Example.com "})[0] == 200)
-        check(
-            "an address that is not one is refused",
-            post(ADMIN, "/admin/uploaders", {"email": "not-an-address"})[0] == 400,
-        )
-        status, listing = get(ADMIN, "/admin/uploaders")
-        check(
-            "the list of uploaders has them, with no hours yet",
-            status == 200 and [(u["email"], u["remaining_hours"]) for u in listing["uploaders"]] == [(UPLOADER, 0)],
-            listing,
-        )
-        status, me = get(UPLOADER, "/shared/whoami")
-        check("the uploader knows they may upload, with 0 hours", me["uploader"] and me["remainingHours"] == 0, me)
+        check("ADMIN_EMAILS (any case, with spaces) makes an admin", status == 200 and me["admin"], me)
 
-        # --- the balance, before the file
+        # --- sharing at upload: anyone, in the usual queue, on their usual quota
         short = make_audio("short.opus", 12)
-        status, _, body = api.upload(OTHER, short, "short.opus", extra=shared_fields)
-        check("someone not an uploader cannot share a file", status == 403, (status, body[:200]))
-        status, _, body = api.upload(UPLOADER, short, "short.opus", extra=shared_fields)
-        check("an uploader with no hours is refused before the file is sent", status == 402, (status, body[:200]))
-        status, answer = post(ADMIN, f"/admin/uploaders/{UPLOADER}/hours", {"hours": 0.006, "note": "first campaign"})
-        check("an admin gives the uploader hours", status == 200 and answer["remaining_hours"] == 0.01, answer)
-        status, _, body = api.upload(UPLOADER, short, "short.opus", extra=(("shared", "true"),))
+        status, _, body = api.upload(SHARER, short, "short.opus", extra=(("shared", "true"),))
         check(
             "an upload without the rights confirmed is refused",
             status == 400 and b"errorRightsRequired" in body,
             (status, body[:200]),
         )
         status, answer = post(
-            UPLOADER,
+            SHARER,
             "/upload/precheck",
             {"file_size": 1000, "language": "he", "shared": True, "rights_confirmed": True},
         )
@@ -251,22 +225,20 @@ def main():
             status == 200 and answer.get("ok"),
             answer,
         )
-        status, quota_before = get(UPLOADER, "/quota")
+        quota = lambda email: get(email, "/quota")[1]  # noqa: E731
+        before = quota(SHARER)["remainingMinutes"]
 
-        # --- a shared upload
-        status, events, body = api.upload(UPLOADER, short, "שיחה א.opus", extra=shared_fields)
+        status, events, body = api.upload(SHARER, short, "שיחה א.opus", extra=shared_fields)
         shared_events = [e for e in events if e.get("type") == "shared"]
         code = shared_events[0]["code"] if shared_events else None
         check(
-            "a shared upload is transcoded, queued, and given its link's code",
+            "anyone may share an upload: transcoded, queued, given its link's code",
             status == 200 and code and len(code) == 16 and any(e.get("type") == "transcoding_complete" for e in events),
             events,
         )
-        balance = lambda: value("SELECT seconds_remaining FROM shared_balance WHERE email = %s", UPLOADER)  # noqa: E731
-        check("its length is charged to the balance (12 s of 21.6 s)", abs(balance() - 9.6) < 1.5, balance())
 
         def mine_file():
-            status, answer = get(UPLOADER, "/shared/mine")
+            status, answer = get(SHARER, "/shared/mine")
             files = [f for f in (answer or {}).get("files", []) if f["code"] == code]
             return files[0] if files else None
 
@@ -292,41 +264,95 @@ def main():
             and "toc_version" in payload,
             payload,
         )
-        entries = api.toc(UPLOADER) or []
+        entries = api.toc(SHARER) or []
         check(
-            "it is not in the uploader's own library",
+            "it is not in the sharer's own library",
             not any(e.get("source_filename") == "שיחה א.opus" for e in entries),
             entries,
         )
-        status, quota_after = get(UPLOADER, "/quota")
-        check("their weekly quota is untouched", quota_before == quota_after, (quota_before, quota_after))
-
-        status, events, body = api.upload(UPLOADER, short, "שיחה ב.opus", extra=shared_fields)
-        errors = [e for e in events if e.get("type") == "error"]
+        after = quota(SHARER)["remainingMinutes"]
         check(
-            "a file longer than what is left of the balance is refused once its length is known",
-            errors and errors[0].get("i18n_key") == "errorSharedHours",
-            events,
+            "its length is charged to their weekly quota, as any file's",
+            abs((before - after) - 0.2) < 0.05,
+            (before, after),
         )
+
         long_file = make_audio("long.opus", 40)
-        post(ADMIN, f"/admin/uploaders/{UPLOADER}/hours", {"hours": 1})
-        status, events, body = api.upload(UPLOADER, long_file, "long.opus", extra=shared_fields)
+        status, events, body = api.upload(SHARER, long_file, "long.opus", extra=shared_fields)
         errors = [e for e in events if e.get("type") == "error"]
         check(
-            "a file over SHARED_MAX_HOURS (36 s here) is refused, and its hours not taken",
+            "a file over SHARED_MAX_HOURS (36 s here) is refused",
             errors and errors[0].get("i18n_key") == "errorSharedTooLong",
             events,
         )
-        check("...the balance is as before it", abs(balance() - (9.6 + 3600)) < 1.5, balance())
+        check("...and charged nothing", abs(quota(SHARER)["remainingMinutes"] - after) < 0.01, quota(SHARER))
         refused_rows = value("SELECT count(*) FROM shared_files")
         check("refused uploads leave no file behind", refused_rows == 1, refused_rows)
-        status, answer = post(ADMIN, f"/admin/uploaders/{UPLOADER}/hours", {"hours": -5000})
-        check("taking away more hours than there are leaves zero", answer["remaining_hours"] == 0, answer)
-        grants = rows("SELECT seconds, granted_by, note FROM shared_hours_grants ORDER BY granted_at")
+
+        # --- a cap an admin raised (TS_MAX_MINUTES_PER_WEEK is 1 here)
+        mid = make_audio("mid.opus", 30)
+        status, events, _ = api.upload(SHARER, mid, "mid.opus")
+        mid_entry = wait_until(
+            lambda: next(
+                (
+                    e
+                    for e in api.toc(SHARER) or []
+                    if e.get("source_filename") == "mid.opus" and e.get("status") == "Ready"
+                ),
+                None,
+            ),
+            60,
+        )
+        check("a file of their own, in Drive, from the same quota", mid_entry, api.toc(SHARER))
+        status, events, _ = api.upload(SHARER, mid, "mid-2.opus")
+        errors = [e for e in events if e.get("type") == "error"]
         check(
-            "every top-up is recorded with who gave it and why",
-            len(grants) == 3 and grants[0][1] == ADMIN and grants[0][2] == "first campaign",
-            grants,
+            "the quota spent, the next file is refused as usual",
+            errors and errors[0].get("i18n_key") in ("errorRateLimitExceeded", "errorFileTooLargeForFreeService"),
+            events,
+        )
+        left = quota(SHARER)["remainingMinutes"]
+        status, answer = post(ADMIN, f"/admin/quota/{SHARER}", {"hours": 0.05, "note": "first campaign"})
+        mine_now = quota(SHARER)
+        check(
+            "an admin raises one person's cap (3 min here): the difference is theirs at once",
+            status == 200
+            and answer["custom"]
+            and mine_now["maxMinutesPerWeek"] == 3
+            and abs(mine_now["remainingMinutes"] - (left + 2)) < 0.05,
+            (answer, mine_now),
+        )
+        check("...everyone else keeps everyone's", quota(OTHER)["maxMinutesPerWeek"] == 1, quota(OTHER))
+        status, events, _ = api.upload(SHARER, mid, "mid-3.opus")
+        check(
+            "...and the file goes through",
+            status == 200 and not [e for e in events if e.get("type") == "error"],
+            events,
+        )
+        status, listing = get(ADMIN, "/admin/quota")
+        caps = listing.get("caps") if status == 200 else None
+        check(
+            "the admins' list of caps: who, how much, set by whom and why",
+            caps
+            and len(caps) == 1
+            and caps[0]["email"] == SHARER
+            and caps[0]["set_by"] == ADMIN
+            and caps[0]["note"] == "first campaign"
+            and caps[0]["cap_hours"] == 0.05,
+            listing,
+        )
+        status, one = get(ADMIN, f"/admin/quota/{OTHER}")
+        check("an admin looks anyone up", status == 200 and not one["custom"] and one["email"] == OTHER, one)
+        check("a cap of another form is refused", post(ADMIN, f"/admin/quota/{SHARER}", {"hours": -1})[0] == 400)
+        check("an ordinary user may not set caps", post(OTHER, f"/admin/quota/{OTHER}", {"hours": 9})[0] == 403)
+        status, answer = post(ADMIN, f"/admin/quota/{SHARER}", {"hours": None})
+        check(
+            "...and back to everyone's cap, off the list",
+            status == 200
+            and not answer["custom"]
+            and quota(SHARER)["maxMinutesPerWeek"] == 1
+            and get(ADMIN, "/admin/quota")[1]["caps"] == [],
+            answer,
         )
 
         # --- the link
@@ -504,7 +530,7 @@ def main():
         row = listing["files"][0] if status == 200 and listing["files"] else {}
         check(
             "the admins' list shows the file: uploader, length, last saved by and when",
-            row.get("uploader_email") == UPLOADER
+            row.get("uploader_email") == SHARER
             and row.get("version") == 4
             and row.get("saved_by") == EDITOR
             and listing["exportConfigured"],
@@ -588,6 +614,98 @@ def main():
             "a deleted account's versions stay, under the pseudonym its exports had",
             status == 200 and saved_by == [pseudonym, pseudonym] and consents == 0,
             (status, saved_by, consents),
+        )
+
+        # --- sharing a transcript one has, as it is
+        rid = mid_entry["results_id"]
+        post(SHARER, f"/appdata/edits/{rid}", {"edits": {"0": "תיקון שלי"}, "speakerNames": {}, "speakerSwaps": {}})
+        check(
+            "sharing from My files needs the rights confirmed",
+            post(SHARER, "/appdata/share", {"results_id": rid})[0] == 400,
+        )
+        minutes = quota(SHARER)["remainingMinutes"]
+        status, answer = post(SHARER, "/appdata/share", {"results_id": rid, "rights_confirmed": True})
+        drive_code = (answer or {}).get("code")
+        check(
+            "a transcript in Drive is shared: its link", status == 200 and drive_code and len(drive_code) == 16, answer
+        )
+        f = rows("SELECT id, origin, ready_at, uploader_email FROM shared_files WHERE code = %s", drive_code)
+        check(
+            "...ready at once, nothing transcribed again", f and f[0][1] == "drive" and f[0][2] and f[0][3] == SHARER, f
+        )
+        check("...and no quota spent", abs(quota(SHARER)["remainingMinutes"] - minutes) < 0.01)
+        status, opened = get(VOLUNTEER, f"/shared/{drive_code}/edits")
+        check(
+            "...its edits so far are its first version",
+            status == 200 and opened["version"] == 1 and opened["edits"] == {"0": "תיקון שלי"},
+            opened,
+        )
+        entry = next((e for e in api.toc(SHARER) or [] if e.get("results_id") == rid), {})
+        check("...its entry in My files keeps the code", entry.get("shared_code") == drive_code, entry)
+        status, answer = post(SHARER, "/appdata/share", {"results_id": rid, "rights_confirmed": True})
+        check("...and is not shared twice", status == 409 and answer.get("code") == drive_code, answer)
+
+        def device_form(meta, results_rows, audio_path):
+            boundary = "b" + os.urandom(8).hex()
+            parts = [
+                ("results", "results.json.gz", "application/gzip", gzip.compress(json.dumps(results_rows).encode())),
+                (
+                    "edits",
+                    "edits.json",
+                    "application/json",
+                    json.dumps({"edits": {"1": "שני"}, "speakerNames": {"SPEAKER_01": "דנה"}}).encode(),
+                ),
+                ("audio", "audio.opus", "audio/ogg", open(audio_path, "rb").read()),
+            ]
+            body = f'--{boundary}\r\nContent-Disposition: form-data; name="meta"\r\n\r\n{json.dumps(meta)}\r\n'.encode()
+            body += (
+                b"".join(
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{n}"; filename="{fn}"\r\n'
+                    f"Content-Type: {ct}\r\n\r\n".encode() + data + b"\r\n"
+                    for n, fn, ct, data in parts
+                )
+                + f"--{boundary}--\r\n".encode()
+            )
+            return body, {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+        segments = [
+            {"text": "אחד", "start": 0, "end": 5},
+            {"text": "שתיים", "start": 5, "end": 12, "speakers": ["SPEAKER_01"]},
+        ]
+        meta = {
+            "filename": "בטלפון.opus",
+            "language": "he",
+            "duration_seconds": 12,
+            "engine": "whisper-turbo-he-q8_0",
+            "rights_confirmed": True,
+        }
+        body, headers = device_form(meta, segments, short)
+        status, answer = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
+        device_code = (answer or {}).get("code")
+        check(
+            "a transcript on the device is shared (signed in by the app, no Drive)",
+            status == 200 and device_code,
+            (status, answer),
+        )
+        status, opened = get(VOLUNTEER, f"/shared/{device_code}")
+        check("...it opens, ready, with audio", status == 200 and opened["ready"] and opened.get("audioUrl"), opened)
+        status, overlay = get(VOLUNTEER, f"/shared/{device_code}/edits")
+        check(
+            "...with its edits as the first version",
+            overlay["version"] == 1 and overlay["edits"] == {"1": "שני"},
+            overlay,
+        )
+        body, headers = device_form({**meta, "duration_seconds": 40}, segments, short)
+        status, answer = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
+        check("...a longer one than SHARED_MAX_HOURS is refused", status == 413, (status, answer))
+        body, headers = device_form({**meta, "rights_confirmed": False}, segments, short)
+        status, _ = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
+        check("...and so is one without the rights confirmed", status == 400, status)
+        status, listing = get(ADMIN, "/admin/shared")
+        check(
+            "the admins' list says where each came from",
+            sorted(f["origin"] for f in listing["files"]) == ["device", "drive", "upload"],
+            listing,
         )
     finally:
         if pg:

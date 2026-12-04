@@ -1,4 +1,4 @@
-"""shared files: uploaders, the files ivrit.ai keeps in its own storage, their versions, consents
+"""shared files: the files ivrit.ai keeps in its own storage, their versions, consents; quota caps
 
 Revision ID: 0009
 Revises: 0008
@@ -18,16 +18,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Who may upload shared files, besides the admins (ADMIN_EMAILS).
-    op.create_table(
-        "uploaders",
-        sa.Column("email", sa.Text(), primary_key=True),
-        sa.Column("added_by", sa.Text(), nullable=False),
-        sa.Column("added_at", sa.BigInteger(), nullable=False),
-    )
     # A shared file. Its bytes are in object storage under shared/<id>/; code is its
-    # link (/s/<code>). ready_at is null while it transcribes; failure_reason says why
-    # it never will. A row exists only once its job was queued.
+    # link (/s/<code>). origin: "upload" (transcribed for sharing), "drive" or "device"
+    # (a transcript the user had, shared as it was). ready_at is null while it
+    # transcribes; failure_reason says why it never will. An uploaded file's row exists
+    # only once its job was queued.
     op.create_table(
         "shared_files",
         sa.Column("id", sa.Text(), primary_key=True),
@@ -36,6 +31,7 @@ def upgrade() -> None:
         sa.Column("source_filename", sa.Text(), nullable=False),
         sa.Column("language", sa.Text(), nullable=False),
         sa.Column("duration_seconds", sa.Float(), nullable=False),
+        sa.Column("origin", sa.Text(), nullable=False),
         sa.Column("created_at", sa.BigInteger(), nullable=False),
         sa.Column("ready_at", sa.BigInteger(), nullable=True),
         sa.Column("failure_reason", sa.Text(), nullable=True),
@@ -68,25 +64,17 @@ def upgrade() -> None:
         sa.Column("accepted_at", sa.BigInteger(), nullable=False),
         sa.PrimaryKeyConstraint("user_email", "kind", "version"),
     )
-    # Each uploader's hours for shared files: a fixed balance admins top up, spent by
-    # uploads, never refilled on its own.
+    # Weekly quota caps admins raised for someone: the list the admin page shows, and
+    # who set each and why. The hub's bucket (or quota_buckets, without a hub) is what
+    # enforces it.
     op.create_table(
-        "shared_balance",
+        "quota_caps",
         sa.Column("email", sa.Text(), primary_key=True),
-        sa.Column("seconds_remaining", sa.Float(), nullable=False),
-        sa.Column("updated_at", sa.BigInteger(), nullable=False),
-    )
-    # Every top-up (or removal) of a balance: who, how much, why.
-    op.create_table(
-        "shared_hours_grants",
-        sa.Column("id", sa.Text(), primary_key=True),
-        sa.Column("email", sa.Text(), nullable=False),
-        sa.Column("seconds", sa.Float(), nullable=False),
-        sa.Column("granted_by", sa.Text(), nullable=False),
+        sa.Column("cap_seconds", sa.Float(), nullable=False),
         sa.Column("note", sa.Text(), nullable=True),
-        sa.Column("granted_at", sa.BigInteger(), nullable=False),
+        sa.Column("set_by", sa.Text(), nullable=False),
+        sa.Column("set_at", sa.BigInteger(), nullable=False),
     )
-    op.create_index("shared_hours_grants_email_idx", "shared_hours_grants", ["email"])
     # A stable stand-in for a person in exports, so the dataset never names them.
     op.create_table(
         "pseudonyms",
@@ -98,11 +86,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("pseudonyms")
-    op.drop_index("shared_hours_grants_email_idx", table_name="shared_hours_grants")
-    op.drop_table("shared_hours_grants")
-    op.drop_table("shared_balance")
+    op.drop_table("quota_caps")
     op.drop_table("consents")
     op.drop_table("shared_versions")
     op.drop_index("shared_files_uploader_idx", table_name="shared_files")
     op.drop_table("shared_files")
-    op.drop_table("uploaders")

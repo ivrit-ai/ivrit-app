@@ -60,12 +60,6 @@ def owner_of(user_email: str) -> str:
     return "e:" + user_email.strip().lower()
 
 
-def shared_owner_of(user_email: str) -> str:
-    """Whose a shared file's job is (shared_files.py): its uploader's, under a name of
-    its own, so it is neither counted with their own files nor listed with them."""
-    return "s:" + user_email.strip().lower()
-
-
 class HubClient:
     def __init__(self):
         self._session: Optional[aiohttp.ClientSession] = None
@@ -95,15 +89,13 @@ class HubClient:
                 raise HubError(response.status, (body or {}).get("detail") if isinstance(body, dict) else body)
             return response.status, body
 
-    async def register(self, job_id, owner, duration, *, byok, charge, background, spec, max_running=1):
+    async def register(self, job_id, owner, duration, *, byok, charge, spec, max_running=1):
         """The job, with its queue position and estimate. HubError 402 (quota, with
         remaining_seconds and wait_seconds) or 429 (too many waiting) on refusal.
-        charge: against the owner's weekly quota. background: only on Eliezer's edges,
-        and only when no one's own file waits (a shared file's job); a hub without
-        that lane runs it as any other file."""
+        charge: against the owner's weekly quota."""
         payload = {
             "job_id": job_id, "owner": owner, "duration": duration, "byok": byok,
-            "charge": charge, "background": background, "max_running": max_running, "spec": spec,
+            "charge": charge, "max_running": max_running, "spec": spec,
         }
         if APP:
             payload["app"] = APP
@@ -156,7 +148,13 @@ class HubClient:
         return body["jobs"]
 
     async def quota(self, owner):
+        """{remaining_seconds, cap_seconds, refill_per_second, custom}."""
         _, body = await self._call("GET", "/credits/quota", params={"owner": owner})
+        return body
+
+    async def set_cap(self, owner, cap_seconds):
+        """The owner's weekly cap, in place of everyone's (None: back to everyone's)."""
+        _, body = await self._call("POST", "/credits/quota", json={"owner": owner, "cap_seconds": cap_seconds})
         return body
 
     async def submit_task(self, handle, spec):

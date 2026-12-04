@@ -1,6 +1,6 @@
 // A transcript, as a screen of its own: its audio, the text by speaker (a sentence
 // plays from where it is), and what can be done with it - edit, copy, export, change
-// how it reads, its statistics, donate it, delete it.
+// how it reads, its statistics, share it with ivrit.ai, delete it.
 //
 // Editing is in place: each sentence (segment) is edited where it stands, a speaker's
 // name or a passage's speaker through a sheet. Saved as transcribe.ivrit.ai saves it
@@ -12,6 +12,7 @@
 // (shared.js), which saves in versions and keeps its own draft. The screen is the same.
 
 import * as api from "./api.js";
+import * as shared from "./shared.js";
 import { language, serverError, tr } from "./strings.js";
 import { showScreen } from "./view.js";
 import {
@@ -52,7 +53,7 @@ export const FILES = {
   fromDraft: (stored) => ({ edits: stored, note: null, accept: null }),
   address: (id, folder) => address(id, folder),
   canDelete: true,
-  canDonate: () => api.canDonate(),
+  canShare: true,
 };
 
 export function init(hostApi, viewHooks) {
@@ -250,14 +251,18 @@ function toolbar() {
   const { el, icon } = host;
   const act = (name, label, run, extra = {}) =>
     el("button", { class: "act", type: "button", title: label, "aria-label": label, onclick: run, ...extra }, [icon(name), el("span", { text: label })]);
-  const canDonate = doc.audio && !doc.entry.donated && doc.source.canDonate();
+  const code = doc.entry.shared_code;
+  const share = !doc.source.canShare ? null
+    : code ? act("share", tr("sharedCopyLink"), () => shared.copyLink(code))
+    : doc.audio ? act("share", tr("share"), () => shared.shareSheet(doc.id, doc.folder, doc.entry, render))
+    : null;
   return el("div", { class: "msg-actions tr-toolbar" }, [
     act("edit", tr("edit"), () => startEditing(doc.saved)),
     act("copy", tr("copy"), copyText),
     act("download", tr("export"), exportSheet),
     act("display", tr("display"), displaySheet),
     act("chart", tr("statistics"), statsSheet),
-    canDonate ? act("heart", tr("donate"), donateSheet) : null,
+    share,
     el("span", { class: "spacer" }),
     doc.source.canDelete ? el("button", { class: "act", type: "button", title: tr("delete"), "aria-label": tr("delete"), onclick: deleteIt }, [icon("trash")]) : null,
   ]);
@@ -488,32 +493,6 @@ function statsSheet() {
     ]),
     s.speakers.length > 1 || s.speakers[0]?.id !== "UNKNOWN" ? el("h3", { text: tr("speakerTime") }) : null,
     ...bars,
-  ]));
-}
-
-function donateSheet() {
-  const { el } = host;
-  const agree = el("input", { type: "checkbox" });
-  const send = el("button", { class: "btn primary", type: "button", disabled: true, text: tr("donateDataSubmit") });
-  agree.addEventListener("change", () => (send.disabled = !agree.checked));
-  send.addEventListener("click", async () => {
-    send.disabled = true;
-    try {
-      await api.donate(doc.id, doc.folder);
-      doc.entry.donated = true;
-      host.sheet.close();
-      host.toast(tr("donateDataSuccess"));
-      render();
-    } catch (err) {
-      host.toast(serverError(err.data, "donateDataError"));
-      send.disabled = false;
-    }
-  });
-  host.sheet.open(tr("donateDataTitle"), el("div", { class: "stack" }, [
-    el("p", { text: tr("donateDataMessage") }),
-    el("a", { href: "https://huggingface.co/datasets/ivrit-ai/v2-text/blob/main/LICENSE", target: "_blank", rel: "noopener", text: tr("donateDataLicenseLink") }),
-    el("label", { class: "tr-check" }, [agree, el("span", { text: tr("donateDataCheckbox") })]),
-    el("div", { class: "row end" }, [send]),
   ]));
 }
 
