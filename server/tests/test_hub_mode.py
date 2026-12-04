@@ -6,7 +6,9 @@ and uploads files through the server's own API with a real session cookie. Check
 a file goes upload -> transcode -> hub -> credit -> RunPod (by a signed link) ->
 Drive; the quota is the hub's; a second user's file waits for the one RunPod slot
 and shows its place; a server killed mid-job picks the job up again from RunPod
-without a second run; a file lost with its server fails cleanly and is refunded.
+without a second run; files waiting when their server is replaced are fetched from
+the bucket (xhostd's object storage) and transcribed, one missing from it too fails
+cleanly and is refunded, and the bucket keeps no file once its job ends.
 Eliezer's edges (fake, speaking the hub's edge protocol): with edges taking files, a
 file runs on one instead of RunPod, fetched by its signed link, and lands in Drive
 with its speakers; too little speech for speakers on an edge still gives the words;
@@ -326,8 +328,16 @@ def q(folder):
     return urllib.parse.quote(folder, safe="")
 
 
+def _s3_up(s3):
+    try:
+        s3.list_buckets()
+        return True
+    except Exception:
+        return False
+
+
 def main():
-    pg_port, hub_port, app_port, rp_port = free_port(), free_port(), free_port(), free_port()
+    pg_port, hub_port, app_port, rp_port, s3_port = free_port(), free_port(), free_port(), free_port(), free_port()
     container = "hub-mode-pg"
     subprocess.run(["docker", "rm", "-f", container], capture_output=True)
     subprocess.run(["docker", "run", "-d", "--name", container, "-e", "POSTGRES_PASSWORD=pw",
@@ -342,6 +352,19 @@ def main():
 
     rp_server = ThreadingHTTPServer(("127.0.0.1", rp_port), RunPodHandler)
     threading.Thread(target=rp_server.serve_forever, daemon=True).start()
+
+    # The environment's object storage (xhostd's S3_* variables), where files waiting
+    # for their turn are kept too.
+    s3_env = dict(S3_ENDPOINT=f"http://127.0.0.1:{s3_port}", S3_BUCKET="app-files", S3_ACCESS_KEY_ID="k",
+                  S3_SECRET_ACCESS_KEY="s", S3_REGION="us-east-1")
+    s3_server = subprocess.Popen([os.path.join(os.path.dirname(sys.executable), "moto_server"), "-p", str(s3_port)],
+                                 stdout=open(os.path.join(WORK, "s3.log"), "w"), stderr=subprocess.STDOUT)
+    import boto3
+    s3 = boto3.client("s3", endpoint_url=s3_env["S3_ENDPOINT"], aws_access_key_id="k",
+                      aws_secret_access_key="s", region_name="us-east-1")
+    wait_until(lambda: _s3_up(s3), 20)
+    s3.create_bucket(Bucket="app-files")
+    waiting_files = lambda: sorted(o["Key"] for o in s3.list_objects_v2(Bucket="app-files").get("Contents", []))
 
     # The hub: one RunPod slot, credits that lapse quickly.
     hub_env = dict(os.environ, DATABASE_URL=hub_db, QUEUE_TOKEN="queue-token", APP_SERVER_TOKEN=TOKEN,
@@ -364,7 +387,7 @@ def main():
         RUNPOD_API_KEY="rp-key", RUNPOD_ENDPOINT_ID="ep-shared", RUNPOD_KEY_ENCRYPTION_KEY=RUNPOD_KEY_KEY,
         HUB_URL=f"http://127.0.0.1:{hub_port}", APP_SERVER_TOKEN=TOKEN, HARNESS_DATA=data,
         HARNESS_RUNPOD_URL=f"http://127.0.0.1:{rp_port}", TMPDIR=tmp, APP_SESSION_KEY=APP_SESSION_KEY,
-        DOC_REFRESH_DELAY_SECONDS="0.3",
+        DOC_REFRESH_DELAY_SECONDS="0.3", **s3_env,
     )
     log = open(os.path.join(WORK, "app.log"), "a")
 
@@ -459,6 +482,7 @@ def main():
               quota)
         hub_job = hubq.execute("SELECT status, lane FROM credit_jobs WHERE job_id = %s", (job_id,)).fetchone()
         check("the hub has the job as done", hub_job == ("done", "file_short"), hub_job)
+        check("...and the bucket no longer keeps its file", wait_until(lambda: waiting_files() == [], 10), waiting_files())
 
         # --- folders in My files
         ada = os.path.join(data, "rt-ada")
@@ -633,12 +657,20 @@ def main():
         check("...from the RunPod run already under way (no second run)", rp.runs == runs_before + 1,
               (rp.runs, runs_before))
 
-        # --- a file lost with its server (a redeploy) fails cleanly, and is refunded
+        # --- files waiting when their server is replaced (a redeploy): fetched from the
+        # bucket and transcribed; one missing from the bucket too fails cleanly, refunded
         rp.delay = 10.0
         api.upload("eli@example.com", make_audio("busy.ogg", 20), "busy.ogg")
         wait_until(lambda: (entry_for(api, "eli@example.com", "busy.ogg") or {}).get("status") == "Being processed", 20)
+        api.upload("gus@example.com", make_audio("kept.ogg", 20), "kept.ogg")
         api.upload("fay@example.com", make_audio("lost.ogg", 20), "lost.ogg")
-        wait_until(lambda: (entry_for(api, "fay@example.com", "lost.ogg") or {}).get("status") == "Queued", 20)
+        wait_until(lambda: (entry_for(api, "fay@example.com", "lost.ogg") or {}).get("status") == "Queued"
+                   and (entry_for(api, "gus@example.com", "kept.ogg") or {}).get("status") == "Queued", 20)
+        lost_id = (entry_for(api, "fay@example.com", "lost.ogg") or {}).get("job_id")
+        kept_id = (entry_for(api, "gus@example.com", "kept.ogg") or {}).get("job_id")
+        check("files waiting for their turn are kept in the bucket too",
+              {f"waiting/{lost_id}", f"waiting/{kept_id}"} <= set(waiting_files()), waiting_files())
+        s3.delete_object(Bucket="app-files", Key=f"waiting/{lost_id}")
         fay_before = json.loads(api.call("GET", "/quota", "fay@example.com")[1])["remainingMinutes"]
         app_process.send_signal(signal.SIGKILL)
         app_process.wait()
@@ -649,13 +681,18 @@ def main():
         app_process, api = start_app()
         lost = wait_until(lambda: (lambda e: e if e and e.get("status") in ("Ready", "Failed") else None)(
             entry_for(api, "fay@example.com", "lost.ogg")), 90)
-        check("a file lost before its turn fails, saying to send it again",
+        check("a file lost before its turn, from its server and the bucket, fails, saying to send it again",
               lost and lost["status"] == "Failed" and lost.get("failure_reason") == "errorMediaLost", lost)
         fay_after = json.loads(api.call("GET", "/quota", "fay@example.com")[1])["remainingMinutes"]
         check("...and its quota is given back", fay_after > fay_before + 0.25, (fay_before, fay_after))
         busy = wait_until(lambda: (lambda e: e if e and e.get("status") in ("Ready", "Failed") else None)(
             entry_for(api, "eli@example.com", "busy.ogg")), 90)
         check("...while the job RunPod already had still finishes", busy and busy["status"] == "Ready", busy)
+        kept = wait_until(lambda: ready(api, "gus@example.com", "kept.ogg"), 90)
+        check("a file waiting when its server was replaced is fetched from the bucket and transcribed",
+              kept and kept["status"] == "Ready", kept)
+        check("...and once the jobs end, the bucket keeps none of them",
+              wait_until(lambda: waiting_files() == [], 20), waiting_files())
 
         # --- Eliezer's edges: with two edges taking files (one kept for voice messages),
         # a file goes to an edge, not RunPod, and lands in Drive with its speakers
@@ -713,6 +750,7 @@ def main():
         hub.terminate()
         hubq.close()
         rp_server.shutdown()
+        s3_server.terminate()
         subprocess.run(["docker", "rm", "-f", container], capture_output=True)
 
     failed = [n for n, ok in results if not ok]
