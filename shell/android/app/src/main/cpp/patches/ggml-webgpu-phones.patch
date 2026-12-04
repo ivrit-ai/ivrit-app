@@ -187,7 +187,7 @@
      } else {
          auto * decisions = static_cast<ggml_webgpu_mul_mat_shader_decisions *>(pipeline.context.get());
  
-@@ -1970,6 +2050,24 @@
+@@ -1970,6 +2050,53 @@
             kv_vec_head_dims_aligned && k_float_vec4_aligned && v_float_vec4_aligned;
  }
  
@@ -209,10 +209,39 @@
 +           ggml_is_contiguous(dst);
 +}
 +
++// Decoder attention when the browser/driver has no WebGPU subgroups (e.g. Safari/WebKit):
++// handles small query counts and masked self-attention on the GPU so ggml does not split the
++// graph back to single-threaded CPU.
++static bool ggml_webgpu_flash_attn_vec_mobile_ok(const webgpu_capabilities & caps,
++                                                 const ggml_tensor * Q, const ggml_tensor * K, const ggml_tensor * V,
++                                                 const ggml_tensor * mask, const ggml_tensor * sinks,
++                                                 const ggml_tensor * dst) {
++    if (!caps.mobile || caps.supports_subgroups || sinks != nullptr) {
++        return false;
++    }
++    if (ggml_get_op_params_f32(dst, 1) != 0.0f || ggml_get_op_params_f32(dst, 2) != 0.0f) {
++        return false;
++    }
++    if (mask != nullptr) {
++        if (mask->type != GGML_TYPE_F16 || !ggml_is_contiguous(mask) ||
++            mask->ne[0] != K->ne[1] || mask->ne[1] < Q->ne[1] || mask->ne[2] != 1 || mask->ne[3] != Q->ne[3]) {
++            return false;
++        }
++    }
++    const uint64_t total_wg = (uint64_t) Q->ne[1] * (uint64_t) Q->ne[2] * (uint64_t) Q->ne[3];
++    if (total_wg == 0 || total_wg > caps.limits.maxComputeWorkgroupsPerDimension) {
++        return false;
++    }
++    return Q->type == GGML_TYPE_F32 && K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16 &&
++           dst->type == GGML_TYPE_F32 && Q->ne[0] == 64 && K->ne[0] == 64 && V->ne[0] == 64 &&
++           Q->nb[0] == sizeof(float) && K->nb[0] == sizeof(ggml_fp16_t) && V->nb[0] == sizeof(ggml_fp16_t) &&
++           ggml_is_contiguous(dst);
++}
++
  static ggml_webgpu_flash_attn_op ggml_webgpu_flash_attn_prepare(webgpu_context & ctx,
                                                                  ggml_tensor *    Q,
                                                                  ggml_tensor *    K,
-@@ -2275,6 +2373,11 @@
+@@ -2275,6 +2402,16 @@
                                                  ggml_tensor *    sinks,
                                                  ggml_tensor *    dst) {
      ggml_webgpu_flash_attn_op op = ggml_webgpu_flash_attn_prepare(ctx, Q, K, V, mask, sinks, dst);
@@ -221,10 +250,15 @@
 +        uint32_t        wg_x     = CEIL_DIV(Q->ne[1], 64) * Q->ne[2] * Q->ne[3];
 +        return ggml_backend_webgpu_build(ctx, pipeline, op.params, op.entries, wg_x);
 +    }
++    if (ggml_webgpu_flash_attn_vec_mobile_ok(ctx->global_ctx->capabilities, Q, K, V, mask, sinks, dst)) {
++        webgpu_pipeline pipeline = ctx->shader_lib->get_flash_attn_vec_mobile_pipeline(op.kv_overlap, op.has_mask);
++        uint32_t        wg_x     = (uint32_t) (Q->ne[1] * Q->ne[2] * Q->ne[3]);
++        return ggml_backend_webgpu_build(ctx, pipeline, op.params, op.entries, wg_x);
++    }
      if (ggml_webgpu_flash_attn_use_vec_path(ctx->global_ctx, Q, K, V)) {
          return ggml_webgpu_flash_attn_vec(ctx, Q, K, V, mask, sinks, dst, std::move(op));
      }
-@@ -3638,7 +3741,7 @@
+@@ -3638,7 +3775,7 @@
      wgpu::WaitStatus status =
          event_ctx->global_ctx->instance.WaitAny(event_ctx->future, WEBGPU_RUNTIME_WAIT_TIMEOUT_NS);
      if (status == wgpu::WaitStatus::TimedOut) {
@@ -233,7 +267,7 @@
      }
      event_ctx->recorded = false;
  }
-@@ -4143,11 +4246,26 @@
+@@ -4143,11 +4280,26 @@
      ctx->webgpu_global_ctx->command_submit_batch_size = ggml_backend_webgpu_get_command_submit_batch_size();
      ctx->webgpu_global_ctx->max_inflight_batches      = ggml_backend_webgpu_get_max_inflight_batches();
      ctx->webgpu_global_ctx->vendor                    = info.vendor;
@@ -262,7 +296,7 @@
  
      bool valid_subgroup_matrix_config = false;
  #ifndef __EMSCRIPTEN__
-@@ -4155,7 +4273,8 @@
+@@ -4155,7 +4307,8 @@
      // NVIDIA GPUs typically report square configs (e.g. 16x16x16),
      // while Intel Xe2 GPUs report non-square configs (e.g. 8x16x16).
      // The shaders are already parameterized to handle any M/N/K dimensions.
@@ -272,7 +306,7 @@
          for (size_t i = 0; i < subgroup_matrix_configs.configCount; i++) {
              const wgpu::SubgroupMatrixConfig config = subgroup_matrix_configs.configs[i];
              if (config.componentType == wgpu::SubgroupMatrixComponentType::F16 &&
-@@ -4206,24 +4325,28 @@
+@@ -4206,24 +4359,28 @@
              GGML_UNUSED(device);
              GGML_LOG_ERROR("ggml_webgpu: Device lost! Reason: %d, Message: %s\n", static_cast<int>(reason),
                             std::string(message).c_str());
@@ -306,7 +340,7 @@
      deviceTogglesDesc.disabledToggles     = deviceDisabledToggles;
      deviceTogglesDesc.disabledToggleCount = 1;
  
-@@ -4254,6 +4377,13 @@
+@@ -4254,6 +4411,13 @@
          "device_desc: %s\n",
          info.vendorID, std::string(info.vendor).c_str(), std::string(info.architecture).c_str(), info.deviceID,
          std::string(info.device).c_str(), std::string(info.description).c_str());
@@ -320,11 +354,12 @@
  }
  
  static webgpu_context initialize_webgpu_context(ggml_backend_dev_t dev) {
-@@ -4548,6 +4678,9 @@
+@@ -4548,6 +4712,10 @@
                      supports_op = false;
                      break;
                  }
-+                if (ggml_webgpu_flash_attn_mobile_ok(ctx->webgpu_global_ctx->capabilities.mobile, src0, src1, src2, op->src[3], op->src[4], op)) {
++                if (ggml_webgpu_flash_attn_mobile_ok(ctx->webgpu_global_ctx->capabilities.mobile, src0, src1, src2, op->src[3], op->src[4], op) ||
++                    ggml_webgpu_flash_attn_vec_mobile_ok(ctx->webgpu_global_ctx->capabilities, src0, src1, src2, op->src[3], op->src[4], op)) {
 +                    break;
 +                }
                  const auto & capabilities             = ctx->webgpu_global_ctx->capabilities;
@@ -332,7 +367,7 @@
  
 --- a/ggml/src/ggml-webgpu/ggml-webgpu-shader-lib.hpp
 +++ b/ggml/src/ggml-webgpu/ggml-webgpu-shader-lib.hpp
-@@ -2324,6 +2324,148 @@
+@@ -2324,6 +2324,177 @@
          return mul_mat_fast_pipelines[key];
      }
  
@@ -475,6 +510,35 @@
 +            mobile_attention_unrolled ? wgsl_flash_attn_mobile : wgsl_flash_attn_mobile_loop, defines);
 +        webgpu_pipeline pipeline = ggml_webgpu_create_pipeline(device, processed, kv_overlap ? "flash_attn_mobile_kv_overlap" : "flash_attn_mobile");
 +        flash_attn_mobile_pipelines[(int) kv_overlap] = pipeline;
++        return pipeline;
++    }
++
++    // Decoder flash attention without subgroups (flash_attn_vec_mobile.wgsl, GGML_WEBGPU_MOBILE, !supports_subgroups).
++    std::unordered_map<int, webgpu_pipeline> flash_attn_vec_mobile_pipelines;
++
++    webgpu_pipeline get_flash_attn_vec_mobile_pipeline(bool kv_overlap, bool has_mask) {
++        const int key = ((int) kv_overlap << 1) | (int) has_mask;
++        auto it = flash_attn_vec_mobile_pipelines.find(key);
++        if (it != flash_attn_vec_mobile_pipelines.end()) {
++            return it->second;
++        }
++        std::vector<std::string> defines;
++        if (kv_overlap) {
++            defines.push_back("KV_OVERLAP");
++        }
++        if (has_mask) {
++            defines.push_back("MASK");
++        }
++        auto processed = preprocessor.preprocess(wgsl_flash_attn_vec_mobile, defines);
++        std::string label = "flash_attn_vec_mobile";
++        if (kv_overlap) {
++            label += "_kv_overlap";
++        }
++        if (has_mask) {
++            label += "_mask";
++        }
++        webgpu_pipeline pipeline = ggml_webgpu_create_pipeline(device, processed, label);
++        flash_attn_vec_mobile_pipelines[key] = pipeline;
 +        return pipeline;
 +    }
 +
@@ -841,6 +905,189 @@
 +        dst[at + 56u] = v14.x; dst[at + 57u] = v14.y; dst[at + 58u] = v14.z; dst[at + 59u] = v14.w;
 +        let v15 = o15 * inv;
 +        dst[at + 60u] = v15.x; dst[at + 61u] = v15.y; dst[at + 62u] = v15.z; dst[at + 63u] = v15.w;
++    }
++}
+--- a/ggml/src/ggml-webgpu/wgsl-shaders/flash_attn_vec_mobile.wgsl
++++ b/ggml/src/ggml-webgpu/wgsl-shaders/flash_attn_vec_mobile.wgsl
+@@ -0,0 +1,180 @@
++enable f16;
++
++// Decoder flash attention without subgroups (GGML_WEBGPU_MOBILE, !supports_subgroups):
++// f32 Q, f16 K and V, optional f16 mask, head size 64, no sinks, ALiBi or softcap.
++// One query row per workgroup of 16 x 16 threads: tx covers the 16 vec4s of the 64-wide
++// head (coalesced K/V loads, zero private arrays), ty splits the keys across 16 workers
++// with double-buffered dot-product shared memory (one barrier per 16 keys), then ty == 0
++// merges the 16 partial online-softmax states.
++
++struct Params {
++    offset_q: u32,
++    offset_k: u32,
++    offset_v: u32,
++    offset_mask: u32,
++    offset_sinks: u32,
++    offset_dst: u32,
++    n_heads: u32,
++    seq_len_q: u32,
++    seq_len_kv: u32,
++    stride_q1: u32,
++    stride_q2: u32,
++    stride_q3: u32,
++    stride_k1: u32,
++    stride_k2: u32,
++    stride_k3: u32,
++    stride_v1: u32,
++    stride_v2: u32,
++    stride_v3: u32,
++    stride_mask3: u32,
++    q_per_kv: u32,
++    scale: f32,
++    max_bias: f32,
++    logit_softcap: f32,
++    n_head_log2: f32,
++    m0: f32,
++    m1: f32,
++};
++
++@group(0) @binding(0) var<storage, read_write> Q: array<f32>;
++#ifdef KV_OVERLAP
++@group(0) @binding(1) var<storage, read_write> KV: array<f16>;
++#define K KV
++#define V KV
++#define MASK_BINDING 2
++#else
++@group(0) @binding(1) var<storage, read_write> K: array<f16>;
++@group(0) @binding(2) var<storage, read_write> V: array<f16>;
++#define MASK_BINDING 3
++#endif
++
++#ifdef MASK
++@group(0) @binding(MASK_BINDING) var<storage, read_write> mask: array<f16>;
++#define DST_BINDING (MASK_BINDING + 1)
++#else
++#define DST_BINDING MASK_BINDING
++#endif
++
++@group(0) @binding(DST_BINDING) var<storage, read_write> dst: array<f32>;
++#define PARAMS_BINDING (DST_BINDING + 1)
++@group(0) @binding(PARAMS_BINDING) var<uniform> params: Params;
++
++const D = 64u;
++const D4 = 16u;
++const TY = 16u;
++
++var<workgroup> dot_sh: array<f32, 512>;      // 2 buffers x 16 rows x 16 lanes
++var<workgroup> m_sh: array<f32, 16>;
++var<workgroup> l_sh: array<f32, 16>;
++var<workgroup> o_sh: array<vec4<f32>, 256>;  // 16 rows x 16 vec4s
++
++@compute @workgroup_size(16, 16)
++fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
++        @builtin(local_invocation_id) local_id: vec3<u32>) {
++    let tx = local_id.x;
++    let ty = local_id.y;
++
++    let q_idx = wg_id.x;
++    let q_row = q_idx % params.seq_len_q;
++    let head_batch = q_idx / params.seq_len_q;
++    let head = head_batch % params.n_heads;
++    let batch = head_batch / params.n_heads;
++    let kv_head = head / params.q_per_kv;
++
++    let q_at = params.offset_q + batch * params.stride_q3 + head * params.stride_q2 + q_row * params.stride_q1 + 4u * tx;
++    let q_val = vec4<f32>(Q[q_at], Q[q_at + 1u], Q[q_at + 2u], Q[q_at + 3u]) * params.scale;
++
++    let k_base = params.offset_k + batch * params.stride_k3 + kv_head * params.stride_k2 + 4u * tx;
++    let v_base = params.offset_v + batch * params.stride_v3 + kv_head * params.stride_v2 + 4u * tx;
++#ifdef MASK
++    let mask_base = params.offset_mask + batch * params.stride_mask3 + q_row * params.seq_len_kv;
++#endif
++
++    var m = -1.0e30;
++    var l = 0.0;
++    var o_val = vec4<f32>(0.0);
++
++    let n_steps = (params.seq_len_kv + TY - 1u) / TY;
++    for (var step = 0u; step < n_steps; step++) {
++        let key = step * TY + ty;
++        let valid = key < params.seq_len_kv;
++#ifdef MASK
++        var mask_val = 0.0;
++        var live = false;
++        if (valid) {
++            mask_val = f32(mask[mask_base + key]);
++            live = mask_val > -1.0e20;
++        }
++#else
++        let mask_val = 0.0;
++        let live = valid;
++#endif
++        var pdot = 0.0;
++        var v_val = vec4<f32>(0.0);
++        if (live) {
++            let ka = k_base + key * params.stride_k1;
++            let k_val = vec4<f32>(vec4<f16>(K[ka], K[ka + 1u], K[ka + 2u], K[ka + 3u]));
++            pdot = dot(q_val, k_val);
++            let va = v_base + key * params.stride_v1;
++            v_val = vec4<f32>(vec4<f16>(V[va], V[va + 1u], V[va + 2u], V[va + 3u]));
++        }
++
++        let buf = (step & 1u) * 256u;
++        let row = buf + ty * D4;
++        dot_sh[row + tx] = pdot;
++        workgroupBarrier();
++
++        if (live) {
++            let score =
++                ((dot_sh[row + 0u] + dot_sh[row + 1u]) + (dot_sh[row + 2u] + dot_sh[row + 3u])) +
++                ((dot_sh[row + 4u] + dot_sh[row + 5u]) + (dot_sh[row + 6u] + dot_sh[row + 7u])) +
++                ((dot_sh[row + 8u] + dot_sh[row + 9u]) + (dot_sh[row + 10u] + dot_sh[row + 11u])) +
++                ((dot_sh[row + 12u] + dot_sh[row + 13u]) + (dot_sh[row + 14u] + dot_sh[row + 15u])) +
++                mask_val;
++            if (l == 0.0) {
++                m = score;
++                l = 1.0;
++                o_val = v_val;
++            } else {
++                let m_new = max(m, score);
++                let corr = exp(m - m_new);
++                let p = exp(score - m_new);
++                l = l * corr + p;
++                o_val = fma(vec4<f32>(p), v_val, o_val * corr);
++                m = m_new;
++            }
++        }
++    }
++
++    if (tx == 0u) {
++        m_sh[ty] = m;
++        l_sh[ty] = l;
++    }
++    o_sh[ty * D4 + tx] = o_val;
++    workgroupBarrier();
++
++    if (ty == 0u) {
++        var m_all = -1.0e30;
++        for (var i = 0u; i < TY; i++) {
++            if (l_sh[i] > 0.0) {
++                m_all = max(m_all, m_sh[i]);
++            }
++        }
++        var l_all = 0.0;
++        var o_all = vec4<f32>(0.0);
++        for (var i = 0u; i < TY; i++) {
++            if (l_sh[i] > 0.0) {
++                let w = exp(m_sh[i] - m_all);
++                l_all += l_sh[i] * w;
++                o_all = fma(vec4<f32>(w), o_sh[i * D4 + tx], o_all);
++            }
++        }
++        let inv = select(0.0, 1.0 / l_all, l_all > 0.0);
++        let out_v = o_all * inv;
++        let at = params.offset_dst + batch * (D * params.n_heads * params.seq_len_q) + q_row * (D * params.n_heads) + head * D + 4u * tx;
++        dst[at] = out_v.x;
++        dst[at + 1u] = out_v.y;
++        dst[at + 2u] = out_v.z;
++        dst[at + 3u] = out_v.w;
 +    }
 +}
 --- a/ggml/src/ggml-webgpu/wgsl-shaders/mul_mat_mobile_dot.wgsl
