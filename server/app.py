@@ -87,6 +87,7 @@ from file_utils import GOOGLE_DOC, FileStorageBackend
 import readable_doc
 import search_index
 import hub
+import media_store
 import app_site
 import bench
 import shared_files
@@ -387,8 +388,10 @@ async def lifespan(app: FastAPI):
     # Start background event loop
     asyncio.create_task(event_loop())
     if HUB_MODE:
-        log_message(f"Hub mode: jobs are scheduled by {hub.HUB_URL}")
+        log_message(f"Hub mode: jobs are scheduled by {hub.HUB_URL}; files waiting are kept "
+                    + (f"in the bucket {media_store.BUCKET} too" if media_store.ENABLED else "on this server only"))
         asyncio.create_task(credit_loop())
+        asyncio.create_task(media_sweep_loop())
 
     yield
 
@@ -1530,6 +1533,9 @@ async def hub_queue_job(job_id, user_email, filename, duration, runpod_token, la
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
         logger.error("Hub unreachable registering job %s: %r", job_id, e)
         return build_error("errorServerBusy", status_code=503)
+    # A server that replaces this one before the job's turn fetches it from there.
+    if job_id in temp_files:
+        await media_store.keep(job_id, temp_files[job_id])
 
     hub_jobs[job_id] = box.Box(
         qtime=time.time(), utime=time.time(), id=job_id, filename=filename, user_email=user_email,
@@ -5620,6 +5626,7 @@ async def start_granted(grant: dict):
     if job_desc is None:
         logger.error("Granted job %s cannot be run here (no Drive grant or RunPod key); failing it", job_id)
         await hub.client.done(grant["handle"], "failed", error="lost")
+        await media_store.forget(job_id)
         return
     entry = {"handle": grant["handle"], "pool": grant.get("pool"), "backend": grant.get("backend_ref"),
              "cancelled": False, "task": None, "report": asyncio.Event()}
@@ -5669,10 +5676,15 @@ async def run_granted(job_desc, entry: dict):
     heartbeat = asyncio.create_task(credit_heartbeat(job_desc, entry))
     outcome = ("failed", "failed")
     try:
+        if job_id not in temp_files:
+            # Taken by a server since replaced (a deploy): its copy in the bucket.
+            path = await media_store.fetch(job_id)
+            if path:
+                temp_files[job_id] = path
         # (A shared file's audio is in the bucket: transcribe_job brings it back.)
         if not entry["backend"] and job_id not in temp_files and not job_desc.get("shared_id"):
-            # The file was kept by a server since replaced (a deploy), and neither
-            # RunPod nor an edge had it: the user has to send it again.
+            # The file was kept by a server since replaced, not in the bucket, and
+            # neither RunPod nor an edge had it: the user has to send it again.
             log_message(f"{job_desc.user_email}: file for job {job_id} is gone; failing it")
             await record_unfinished_job(job_desc, "failed")
             await notify_job_finished(job_desc, "failed", None)
@@ -5696,6 +5708,17 @@ async def run_granted(job_desc, entry: dict):
                 del user_jobs[job_desc.user_email]
     status, error = outcome
     await hub.client.done(entry["handle"], status, error=error, duration=job_desc.duration)
+    # Cancelled may also be this server shutting down mid-job: then the next one needs
+    # the copy (and a cancel by the user leaves it to the sweep).
+    if error != "cancelled":
+        await media_store.forget(job_id)
+
+
+async def media_sweep_loop():
+    """Hub mode: delete the bucket's copies of files no job came back for, hourly."""
+    while True:
+        await media_store.sweep()
+        await asyncio.sleep(3600)
 
 
 async def credit_heartbeat(job_desc, entry: dict):
