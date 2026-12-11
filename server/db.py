@@ -391,6 +391,15 @@ class Database:
             self._SHARED_WITH_LATEST + "WHERE f.uploader_email = ? ORDER BY f.created_at DESC", uploader_email
         )
 
+    async def count_shared_by(self, uploader_email: str, origin: str, since: int) -> int:
+        row = await self.fetchrow(
+            "SELECT COUNT(*) AS n FROM shared_files WHERE uploader_email = ? AND origin = ? AND created_at >= ?",
+            uploader_email,
+            origin,
+            since,
+        )
+        return row["n"]
+
     async def set_shared_ready(self, shared_id: str, at: int):
         await self.execute("UPDATE shared_files SET ready_at = ?, failure_reason = NULL WHERE id = ?", at, shared_id)
 

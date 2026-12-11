@@ -71,6 +71,10 @@ MAX_SAVE_BYTES = 2 * 1024 * 1024
 AUDIO_LINK_SECONDS = 3600
 OVERLAY_KEYS = ("edits", "speakerNames", "speakerSwaps")
 
+# Transcripts one person may share from their device a day: nothing is transcribed
+# again, so the weekly quota doesn't bound what they put in the bucket.
+DEVICE_SHARES_PER_DAY = int(os.environ.get("SHARED_DEVICE_PER_DAY", "10"))
+
 # Rate limits, per person: links that lead nowhere (someone guessing), and saves.
 MISSES_PER_HOUR = 30
 SAVES_PER_HOUR = 120
@@ -365,6 +369,14 @@ def upload_refusal(email: Optional[str], rights_confirmed: bool) -> Optional[JSO
     if not rights_confirmed:
         return refusal("errorRightsRequired", 400)
     return None
+
+
+async def device_share_refusal(db, email: str) -> Optional[JSONResponse]:
+    """The refusal of one more share from the device today, or None."""
+    since = int(time.time()) - 24 * 3600
+    if await db.count_shared_by(person(email), "device", since) < DEVICE_SHARES_PER_DAY:
+        return None
+    return refusal("errorSharedDailyLimit", 429, i18n_vars={"count": DEVICE_SHARES_PER_DAY})
 
 
 def too_long(duration: float) -> Optional[dict]:

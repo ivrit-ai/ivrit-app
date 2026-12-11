@@ -5885,8 +5885,16 @@ if APP_SITE:
         """A transcript kept on the user's device shared with ivrit.ai (shared_files.py):
         multipart meta {filename, language, duration_seconds, engine, rights_confirmed},
         results (as /appdata/local takes them), audio, and edits (the editor's overlay,
-        optional). Shared as it is; nothing is transcribed again."""
+        optional). Shared as it is; nothing is transcribed again, so its length is the
+        audio's as measured here, and how many a day is limited (shared_files.py)."""
         email = await app_user(request)
+        too_large = JSONResponse({"error": "errorFileTooLarge", "i18n_key": "errorFileTooLarge",
+                                  "i18n_vars": {"size": "3GB"}}, status_code=413)
+        try:
+            if int(request.headers.get("content-length") or 0) > MAX_FILE_SIZE:
+                return too_large
+        except ValueError:
+            pass
         form = await request.form()
         try:
             meta = json.loads(form.get("meta") or "{}")
@@ -5894,7 +5902,8 @@ if APP_SITE:
             meta = None
         if not isinstance(meta, dict):
             return JSONResponse({"error": "errorShareFailed", "i18n_key": "errorShareFailed"}, status_code=400)
-        refused = shared_files.upload_refusal(email, meta.get("rights_confirmed") is True)
+        refused = shared_files.upload_refusal(email, meta.get("rights_confirmed") is True) or (
+            await shared_files.device_share_refusal(db, email))
         if refused:
             return refused
         results_file, audio = form.get("results"), form.get("audio")
@@ -5918,12 +5927,22 @@ if APP_SITE:
         work = tempfile.mkdtemp(prefix="share-")
         try:
             source = os.path.join(work, "audio")
+            size = 0
             with open(source, "wb") as f:
                 while chunk := await audio.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_FILE_SIZE:
+                        return too_large
                     f.write(chunk)
             opus_path = os.path.join(work, "audio.opus")
             if not await transcode_to_opus(source, opus_path, duration_hint=duration):
                 return JSONResponse({"error": "errorShareFailed", "i18n_key": "errorShareFailed"}, status_code=400)
+            # The length the device claimed only screened it; what is kept is the audio's.
+            duration = await get_media_duration(opus_path, duration_hint=duration)
+            too_long = shared_files.too_long(duration or 0)
+            if not duration or too_long:
+                return JSONResponse(too_long or {"error": "errorShareFailed", "i18n_key": "errorShareFailed"},
+                                    status_code=too_long["status_code"] if too_long else 400)
             filename = os.path.basename(str(meta.get("filename") or "recording"))[:255] or "recording"
             code = await shared_files.create_shared(
                 db, email=email, filename=filename, language=str(meta.get("language") or "he")[:8], duration=duration,

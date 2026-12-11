@@ -6,7 +6,8 @@ in its own memory (test_hub_mode.py covers shared files through the hub). Checks
 admins (by ADMIN_EMAILS); anyone sharing an upload, transcribed into the bucket (not
 their library) in the usual queue and charged to their weekly quota; a cap an admin
 raised for one person, and back; sharing a transcript one has (in Drive, or on the
-device) as it is, with its edits as the first version; its link (opened by anyone signed in, Drive or not;
+device) as it is, with its edits as the first version (from the device: its length
+measured, a few a day); its link (opened by anyone signed in, Drive or not;
 unknown, malformed, turned off, replaced); its audio by a signed link, with ranges;
 saves (the license first, checked, merged with others' by sentence, a conflict only
 for the same sentence, resolved either way, nothing overwritten); export to the
@@ -118,6 +119,7 @@ def main():
         EXPORT_S3_PREFIX="campaign/",
         ADMIN_EMAILS=f"{ADMIN.upper()}, someone@example.com",
         SHARED_MAX_HOURS="0.01",
+        SHARED_DEVICE_PER_DAY="2",
         TS_MAX_MINUTES_PER_WEEK="1",
     )
     env.pop("HUB_URL", None)
@@ -701,11 +703,28 @@ def main():
         body, headers = device_form({**meta, "rights_confirmed": False}, segments, short)
         status, _ = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
         check("...and so is one without the rights confirmed", status == 400, status)
+        body, headers = device_form(meta, segments, long_file)
+        status, answer = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
+        check(
+            "...and one whose audio is longer than it claims (measured, not taken on its word)",
+            status == 413 and (answer or {}).get("i18n_key") == "errorSharedTooLong",
+            (status, answer),
+        )
         status, listing = get(ADMIN, "/admin/shared")
         check(
             "the admins' list says where each came from",
             sorted(f["origin"] for f in listing["files"]) == ["device", "drive", "upload"],
             listing,
+        )
+        body, headers = device_form(meta, segments, short)
+        status, _ = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
+        check("a second transcript from the device the same day is shared", status == 200, status)
+        body, headers = device_form(meta, segments, short)
+        status, answer = js(api.call("POST", "/shared/device", raw=body, headers={**headers, **bearer(OTHER)}))
+        check(
+            "...a third is refused (SHARED_DEVICE_PER_DAY, 2 here)",
+            status == 429 and (answer or {}).get("i18n_key") == "errorSharedDailyLimit",
+            (status, answer),
         )
     finally:
         if pg:
