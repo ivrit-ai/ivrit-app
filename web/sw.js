@@ -60,6 +60,15 @@ self.addEventListener("fetch", (event) => {
   // hundreds of MB) and the Turbo module (/turbo/) are kept by their own code.
   if (url.pathname === "/sw.js" || url.pathname.startsWith("/.well-known/") || url.pathname.startsWith("/lab") ||
       url.pathname.startsWith("/models/") || url.pathname.startsWith("/turbo/")) return;
+  // Files shared with ivrit.ai, and the admins' answers, are never kept on a
+  // volunteer's device: a link turned off must not open from a copy.
+  if (url.pathname.startsWith("/shared/") || url.pathname.startsWith("/admin/")) return;
+  // A shared file's link is the app's own page: from the network, or the page kept
+  // for "/" when offline (it then says it cannot open the file).
+  if (url.pathname.startsWith("/s/")) {
+    event.respondWith(fetch(event.request).catch(async () => (await caches.open(SHELL)).match("/")));
+    return;
+  }
 
   // Fonts and images never change in place (a new one gets a new name): from
   // the cache when there. Everything else - the page, its code and styles - from

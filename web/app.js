@@ -791,11 +791,18 @@ function ownLink(href) {
   }
 }
 
+// A shared file's link (/s/<code>, transcription/shared.js) is the app's address
+// #s/<code>: every screen of the app has its address in the hash.
+function ownLinkHash(target) {
+  const code = target.pathname.match(/^\/s\/([A-Za-z0-9_-]+)\/?$/);
+  return code ? `#s/${code[1]}` : target.hash;
+}
+
 async function openOwnLink(href) {
   const target = new URL(href, location.href);
   // A transcript's link by ?results= is read as the page starts: start there.
   if (target.search && target.search !== location.search) return location.assign(target.href);
-  location.hash = target.hash || "#transcribe";
+  location.hash = ownLinkHash(target) || "#transcribe";
   showView("transcribe");
 }
 
@@ -1684,6 +1691,19 @@ let sheetGeneration = 0;
 const transcriptionHost = {
   el,
   icon,
+  // This site's API with the app's own session (shared files: the transcription API's
+  // cookie is Drive's, and a volunteer may have no Drive): JSON, or the response.
+  // Refused, as the transcription API refuses: an ApiRefusal, its words in .data.
+  server: (path, options) => server(path, options).catch((err) => {
+    throw err instanceof ApiError ? new transcribeApi.ApiRefusal(err.status, err.detail) : err;
+  }),
+  // The response itself; or, with {method, body}, a body of any kind (a form).
+  serverFetch: async (path, { method = "GET", body } = {}) => {
+    const token = await appToken();
+    const res = await fetch(path, { method, body, credentials: "same-origin", headers: token ? { authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new transcribeApi.ApiRefusal(res.status, await res.json().catch(() => null));
+    return res;
+  },
   toast: (message) => toast(message),
   ask,
   // A transcription is on its way: the moment to ask about notifications, once.
@@ -2596,6 +2616,8 @@ async function showSignedOut() {
 }
 
 async function start() {
+  // Opened at a shared file's link: the same page, at its address (kept through signing in).
+  if (ownLinkHash(location) !== location.hash) history.replaceState(null, "", `/${ownLinkHash(location)}`);
   signInLink($("signin"));
   // The phone's notification settings (up to 3 s in the app) and the session,
   // together rather than one after the other.
@@ -2670,7 +2692,10 @@ async function start() {
   const launch = await withTimeout(shell?.app.getLaunchUrl().catch(() => null) ?? Promise.resolve(null), 2000, null);
   if (launch?.url && launchedOnce(launch.url)) {
     const target = new URL(launch.url, location.href);
-    if (target.origin === location.origin) history.replaceState(null, "", target.pathname + target.search + target.hash);
+    if (target.origin === location.origin) {
+      const hash = ownLinkHash(target);
+      history.replaceState(null, "", hash === target.hash ? target.pathname + target.search + target.hash : `/${hash}`);
+    }
   }
   // Recordings the phone is still transcribing (begun while the page was closed).
   if (canTranscribeOnPhone()) {
@@ -2679,8 +2704,8 @@ async function start() {
   await openFromHash();
   if (shell) await takeShared();
   watchJobs();
-  if (location.hash === "#transcribe" || location.hash.startsWith("#t/") || location.hash.startsWith("#f/")) {
-    if (!/^#[tf]\//.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  if (location.hash === "#transcribe" || /^#([tfs]\/|admin$)/.test(location.hash)) {
+    if (!/^#([tfs]\/|admin$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
     showView("transcribe");
   }
   // A transcript's link (a notification, or a link from transcribe.ivrit.ai).

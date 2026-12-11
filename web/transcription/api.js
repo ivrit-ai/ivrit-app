@@ -85,9 +85,9 @@ export const balance = notHere(() => call("/balance"));
 export const toc = here(device.toc, (folder) => (folder ? tocNow(folder) : once("toc", () => tocNow(null))));
 export const rename = here(device.rename, (resultsId, name, folder) => call(inFolder("/appdata/rename", folder), { method: "POST", body: { results_id: resultsId, new_filename: name } }));
 export const remove = here(device.remove, (resultsId, folder) => call(inFolder("/appdata/delete", folder), { method: "POST", body: { results_id: resultsId } }));
-export const donate = notHere((resultsId, folder) => call(inFolder("/appdata/donate_data", folder), { method: "POST", body: { results_id: resultsId, checkbox_confirmed: true } }));
-// Donating sends the recording to ivrit.ai: from Drive only.
-export const canDonate = () => !onDevice;
+// A transcript in Drive shared with ivrit.ai as it is (server/shared_files.py): {code}.
+// One kept on the device is sent by shared.js, from what the device has.
+export const share = notHere((resultsId, folder) => call(inFolder("/appdata/share", folder), { method: "POST", body: { results_id: resultsId, rights_confirmed: true } }));
 
 // Folders: {top, folders: [{id, name, parent}]}; made, renamed, and moved to Drive's trash.
 export const folders = here(device.folders, () => once("folders", foldersNow));
@@ -166,20 +166,30 @@ export const hasAudio = here(device.hasAudio, async (resultsId, folder) => {
   return Boolean(res?.ok);
 });
 
-export const precheck = notHere(({ size, language, saveAudio }) =>
-  call("/upload/precheck", { method: "POST", body: { file_size: size, language, save_audio: saveAudio ? "true" : "false" } }));
+// shared: a file shared with ivrit.ai (shared.js), its rights confirmed by the uploader.
+export const precheck = notHere(({ size, language, saveAudio, shared = false, rightsConfirmed = false }) =>
+  call("/upload/precheck", {
+    method: "POST",
+    body: { file_size: size, language, save_audio: saveAudio ? "true" : "false", ...(shared ? { shared: true, rights_confirmed: rightsConfirmed } : {}) },
+  }));
 
 // A file up to the server, which transcodes it and queues it (its transcript lands in
-// `folder`, or the top folder). onProgress({stage:
+// `folder`, or the top folder; or, shared, in ivrit.ai's storage, and the answer
+// carries its link's code as shared_code). onProgress({stage:
 // "uploading" | "transcoding", percent}). Resolves once it is queued; rejects with
 // an ApiRefusal (its words in .data) if the server says no.
-export function upload(file, { language, saveAudio, folder }, onProgress) {
+export function upload(file, { language, saveAudio, folder, shared = false, rightsConfirmed = false }, onProgress) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append("file", file);
     form.append("language", language);
     form.append("save_audio", saveAudio ? "true" : "false");
     if (folder) form.append("folder", folder);
+    if (shared) {
+      form.append("shared", "true");
+      form.append("rights_confirmed", rightsConfirmed ? "true" : "false");
+    }
+    let sharedCode = null;
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/upload");
     xhr.setRequestHeader("Accept", "application/x-ndjson, application/json");
@@ -206,7 +216,8 @@ export function upload(file, { language, saveAudio, folder }, onProgress) {
         }
         if (event.type === "transcoding_progress") onProgress?.({ stage: "transcoding", percent: event.progress_percent ?? null });
         else if (event.type === "transcoding_started" || event.type === "transcoding_waiting") onProgress?.({ stage: "transcoding", percent: 0 });
-        else if (event.type === "transcoding_complete") finish(resolve, event);
+        else if (event.type === "shared") sharedCode = event.code;
+        else if (event.type === "transcoding_complete") finish(resolve, { ...event, shared_code: sharedCode });
         else if (event.type === "error") finish(reject, new ApiRefusal(event.status_code || 400, event));
       }
     };

@@ -62,6 +62,14 @@ ivrit.ai is a Hebrew-focused audio transcription service built as a non-profit p
 - Quota is debited before transcription and refunded if the job never delivers a transcript
 - See [Failed Jobs](#failed-jobs) for what a user sees when a job dies
 
+### Shared Files
+- Anyone signed in shares a recording with ivrit.ai (a dataset contribution, with a link for volunteers to correct it): kept in the app's bucket (`S3_*`), not the user's Drive (`shared_files.py`)
+- Shared when uploading (transcribed as any file, in the same queue, charged to the same weekly quota), or afterwards from a transcript in Drive or on the device, as it is (`POST /appdata/share`, `POST /shared/device`; this replaced Donate)
+- Admins (`ADMIN_EMAILS`) raise one person's weekly quota cap (the hub's bucket, or `quota_buckets` without a hub), turn links off or replace them, and export
+- Each file opens by a link (`/s/<code>`) for anyone signed in; every save is a new version, merged with others' entry by entry
+- Admins turn links off, replace them, and export files to another bucket (`EXPORT_S3_*`)
+- Decisions in `docs/shared-files.md` (repo root)
+
 ### Deployment Modes
 - **Cloud:** Google OAuth + Google Drive storage + RunPod GPU compute
 - **Local/On-Premise:** Local filesystem storage + local GPU inference, no OAuth required
@@ -115,12 +123,13 @@ build_bundle.py           PyInstaller bundling script
 | Transcription | `POST /upload`, `POST /upload/precheck`, `POST /upload/youtube`, `GET /download/{job_id}` |
 | Audio | `GET /appdata/audio/{id}`, `GET /appdata/audio/stream/{id}` |
 | Data | `GET /appdata/toc`, `GET /appdata/results/{id}`, `GET`/`POST /appdata/edits/{id}` |
-| Management | `POST /appdata/rename`, `POST /appdata/delete`, `POST /appdata/donate_data` |
+| Management | `POST /appdata/rename`, `POST /appdata/delete`, `POST /appdata/share` (shared files, below) |
 | Auth & Account | `GET /login`, `GET /authorize`, `GET /login/authorized`, `POST /logout`, `GET /quota`, `GET /balance` (RunPod balance for the session's stored key) |
 | RunPod key | `POST /runpod_key` (verify, store, use for this browser's session), `DELETE /runpod_key` |
 | Push | `GET /sw.js` (unauthenticated), `GET /push/config`, `POST /push/subscribe` |
 | Share target | `POST /share-target` (unauthenticated fallback; the worker normally answers it) |
 | System | `GET /languages`, `POST /client_heartbeat`, `GET /stats` (unauthenticated: aggregates only, transcripts made on phones included as `on_device`; the app site's page is `/nerds/`, web/nerds/) |
+| Shared files (`shared_files.py`, app site only) | `GET /shared/whoami`, `GET /shared/mine`, `GET /shared/{code}`, `GET|HEAD /shared/{code}/audio` (signed link, ranges), `GET /shared/{code}/results`, `GET /shared/{code}/edits`, `POST /shared/{code}/versions`, `POST /consents/dataset-license`; `POST /shared/device` (a device transcript, multipart); admins: `GET /admin/quota`, `GET`/`POST /admin/quota/{email}` (a weekly cap, `{hours}` or `null`), `GET /admin/shared`, `POST /admin/shared/{id}/link`, `POST /admin/export`; a shared upload is `POST /upload` with `shared=true`, `rights_confirmed=true` |
 | On-device benchmark (`bench.py`, app site only, unauthenticated) | `POST /bench/results` (a phone's run of ivrit-ai/turbo-benchmark: stored in `bench_results`, its transcript scored here against `bench/benchmark-he.txt`), `GET /bench/results/{id}`, `GET /bench/top` (each phone's fastest run); pages at `/bench/` (web/bench/) and the app's Lab page |
 
 ## Job Queue
@@ -179,6 +188,11 @@ Jobs go through: upload -> pre-transcoding (ffmpeg to OPUS) -> queue -> RunPod/l
 | `VAPID_SUBJECT` | (none) | Contact for push services: `mailto:...` or an https URL |
 | `TOC_CACHE_MAX_SIZE` | `100` | Max entries in the TOC LRU cache |
 | `TOC_VER` | `1.0` | TOC format version |
+| `ADMIN_EMAILS` | (empty) | Comma-separated addresses of the app's admins (shared files, quota caps) |
+| `SHARED_MAX_HOURS` | `3` | Longest shared file, in hours |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION` | (injected by xhost) | The app's bucket, for shared files; without them shared files are off |
+| `EXPORT_S3_ENDPOINT`, `EXPORT_S3_BUCKET`, `EXPORT_S3_PREFIX`, `EXPORT_S3_ACCESS_KEY_ID`, `EXPORT_S3_SECRET_ACCESS_KEY`, `EXPORT_S3_REGION` | (none) | Where admins export shared files; export is off without them |
+| `HUB_APP` | (empty) | This app server's name at the hub when several share it (staging); empty for production. Set only once the hub has the app partition |
 
 ### `config.json` (Language & Model Configuration)
 
@@ -754,7 +768,7 @@ Events are pushed via `upload_event_streams` dict (job_id → asyncio.Queue), em
 ### Modal/Dialog Patterns
 - CSS: `.modal` (hidden) + `.modal.show` (visible), fixed position, z-index 1000, dark backdrop
 - HTML: `.modal > .modal-content > .modal-header + .form-group + .modal-buttons`
-- Existing modals: `settings-modal`, `speaker-rename-modal`, `donate-data-modal`, `youtube-rights-modal`
+- Existing modals: `settings-modal`, `speaker-rename-modal`, `youtube-rights-modal`
 - Checkbox-gated submit: checkbox change toggles submit button `disabled` state
 
 ### i18n Pattern

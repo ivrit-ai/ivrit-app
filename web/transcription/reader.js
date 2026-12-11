@@ -1,13 +1,18 @@
 // A transcript, as a screen of its own: its audio, the text by speaker (a sentence
 // plays from where it is), and what can be done with it - edit, copy, export, change
-// how it reads, its statistics, donate it, delete it.
+// how it reads, its statistics, share it with ivrit.ai, delete it.
 //
 // Editing is in place: each sentence (segment) is edited where it stands, a speaker's
 // name or a passage's speaker through a sheet. Saved as transcribe.ivrit.ai saves it
 // (transcript.js), so the two read each other's edits; an unsaved draft is kept on the
 // device (editDraft:<id>, as transcribe.ivrit.ai keeps it) and offered back.
+//
+// Where a transcript comes from and goes back to is its source: the user's own files
+// (FILES: Drive, or this device, through api.js), or a file shared with ivrit.ai
+// (shared.js), which saves in versions and keeps its own draft. The screen is the same.
 
 import * as api from "./api.js";
+import * as shared from "./shared.js";
 import { language, serverError, tr } from "./strings.js";
 import { showScreen } from "./view.js";
 import {
@@ -21,13 +26,35 @@ const LANGUAGE_NAMES = { he: "עברית", en: "English", fr: "Français", es: "
 
 let host = null;
 let hooks = null;
-let doc = null; // {id, folder, entry, results, language, saved, audio}
+let doc = null; // {id, folder, entry, results, language, saved, audio, source}
 let working = null; // the edits as they stand in edit mode
 let mode = "new"; // new | original | compared
 let editing = false;
 // Choosing sentences to give to one speaker, while editing: their indices, and the
 // last one tapped (Shift extends a run from it).
 let picking = null; // {picked: Set, last}
+
+// The user's own files. A source: how to read a transcript and its edits, save the
+// edits (the edits as saved, and a note to show), keep a draft, and which of the
+// file's own actions apply.
+const FILES = {
+  kind: "files",
+  results: api.results,
+  edits: api.edits,
+  hasAudio: api.hasAudio,
+  audioUrl: api.audioUrl,
+  freshAudioUrl: null,
+  async saveEdits(id, state, folder) {
+    await api.saveEdits(id, state, folder);
+    return { saved: state, note: "editsSaved" };
+  },
+  draftKey: (id) => `editDraft:${id}`,
+  draftOf: (state) => state,
+  fromDraft: (stored) => ({ edits: stored, note: null, accept: null }),
+  address: (id, folder) => address(id, folder),
+  canDelete: true,
+  canShare: true,
+};
 
 export function init(hostApi, viewHooks) {
   host = hostApi;
@@ -76,18 +103,18 @@ const dirty = () => editing && doc && JSON.stringify(working) !== JSON.stringify
 
 function keepDraft() {
   if (!doc) return;
-  const key = `editDraft:${doc.id}`;
-  if (dirty()) localStorage.setItem(key, JSON.stringify(working));
+  const key = doc.source.draftKey(doc.id);
+  if (dirty()) localStorage.setItem(key, JSON.stringify(doc.source.draftOf(working)));
   else if (!editing) return;
   else localStorage.removeItem(key);
 }
 
 // ------------------------------------------------------------------ opening
 
-export async function open(id, entry, folder = null, at = null) {
+export async function open(id, entry, folder = null, at = null, source = FILES) {
   // The same transcript again: as it was left (back to the list hides it, keeping it).
   const shown = document.getElementById("tr-reader");
-  if (doc?.id === id && doc.folder === folder && shown) {
+  if (doc?.id === id && doc.folder === folder && doc.source.kind === source.kind && shown) {
     if (shown.closest("[hidden]")) showScreen(shown);
     return showAt(at);
   }
@@ -97,8 +124,9 @@ export async function open(id, entry, folder = null, at = null) {
   doc = null;
   showScreen(el("div", { class: "tr-reader", id: "tr-reader" }, [backButton(), el("p", { class: "muted tr-loading", text: tr("loadingFile") })]));
   try {
-    const [results, edits, audio] = await Promise.all([api.results(id, folder), api.edits(id, folder), api.hasAudio(id, folder)]);
+    const [results, edits, audio] = await Promise.all([source.results(id, folder), source.edits(id, folder), source.hasAudio(id, folder)]);
     doc = {
+      source,
       id,
       folder,
       entry: entry || { results_id: id, source_filename: results.source_filename, duration_seconds: results.duration_seconds, completed_at: results.completed_at, language: results.language, engine: results.engine },
@@ -133,27 +161,31 @@ function showAt(at) {
 }
 
 async function offerDraft() {
-  const key = `editDraft:${doc.id}`;
+  const key = doc.source.draftKey(doc.id);
   const raw = localStorage.getItem(key);
   if (!raw) return;
   let draft;
   try {
-    draft = normalizeEdits(JSON.parse(raw));
+    draft = doc.source.fromDraft(JSON.parse(raw));
+    draft.edits = normalizeEdits(draft.edits);
   } catch {
     return localStorage.removeItem(key);
   }
-  if (JSON.stringify(draft) === JSON.stringify(doc.saved)) return localStorage.removeItem(key);
-  if (await host.ask(tr("restoreEditDraftConfirm"), { ok: tr("edit") })) startEditing(draft);
-  else localStorage.removeItem(key);
+  if (JSON.stringify(draft.edits) === JSON.stringify(doc.saved)) return localStorage.removeItem(key);
+  if (await host.ask(tr("restoreEditDraftConfirm"), { ok: tr("edit") })) {
+    draft.accept?.();
+    startEditing(draft.edits);
+    if (draft.note) host.toast(tr(draft.note));
+  } else localStorage.removeItem(key);
 }
 
 async function leave() {
   if (dirty() && !(await host.ask(tr("unsavedLeave"), { ok: tr("discardEdits"), danger: true }))) {
     // Stay: the hash already moved on; put it back.
-    history.replaceState(null, "", address(doc.id, doc.folder));
+    history.replaceState(null, "", doc.source.address(doc.id, doc.folder));
     return;
   }
-  if (doc) localStorage.removeItem(`editDraft:${doc.id}`);
+  if (doc) localStorage.removeItem(doc.source.draftKey(doc.id));
   const folder = doc?.folder ?? null;
   editing = false;
   doc = null;
@@ -179,11 +211,12 @@ function render() {
   ].filter(Boolean).join(" · ");
   const previous = document.getElementById("tr-audio");
   const audio = doc.audio
-    ? previous || el("audio", { id: "tr-audio", controls: true, preload: "metadata", src: api.audioUrl(doc.id, doc.folder) })
+    ? previous || el("audio", { id: "tr-audio", controls: true, preload: "metadata", src: doc.source.audioUrl(doc.id, doc.folder) })
     : null;
   if (audio && !audio.dataset.wired) {
     audio.dataset.wired = "1";
     audio.addEventListener("timeupdate", follow);
+    audio.addEventListener("error", () => renewAudio(audio));
   }
   const screen = el("div", { class: "tr-reader", id: "tr-reader" }, [
     backButton(),
@@ -201,20 +234,37 @@ function render() {
   showScreen(screen);
 }
 
+// A link to the audio that has lapsed (a shared file's is signed for an hour): a fresh
+// one, from where it was, once.
+async function renewAudio(audio) {
+  if (!doc?.source.freshAudioUrl || audio.dataset.renewed) return;
+  audio.dataset.renewed = "1";
+  const at = audio.currentTime;
+  const url = await doc.source.freshAudioUrl(doc.id).catch(() => null);
+  if (!url) return;
+  audio.src = url;
+  audio.currentTime = at;
+  setTimeout(() => delete audio.dataset.renewed, 60_000);
+}
+
 function toolbar() {
   const { el, icon } = host;
   const act = (name, label, run, extra = {}) =>
     el("button", { class: "act", type: "button", title: label, "aria-label": label, onclick: run, ...extra }, [icon(name), el("span", { text: label })]);
-  const canDonate = doc.audio && !doc.entry.donated && api.canDonate();
+  const code = doc.entry.shared_code;
+  const share = !doc.source.canShare ? null
+    : code ? act("share", tr("sharedCopyLink"), () => shared.copyLink(code))
+    : doc.audio ? act("share", tr("share"), () => shared.shareSheet(doc.id, doc.folder, doc.entry, render))
+    : null;
   return el("div", { class: "msg-actions tr-toolbar" }, [
     act("edit", tr("edit"), () => startEditing(doc.saved)),
     act("copy", tr("copy"), copyText),
     act("download", tr("export"), exportSheet),
     act("display", tr("display"), displaySheet),
     act("chart", tr("statistics"), statsSheet),
-    canDonate ? act("heart", tr("donate"), donateSheet) : null,
+    share,
     el("span", { class: "spacer" }),
-    el("button", { class: "act", type: "button", title: tr("delete"), "aria-label": tr("delete"), onclick: deleteIt }, [icon("trash")]),
+    doc.source.canDelete ? el("button", { class: "act", type: "button", title: tr("delete"), "aria-label": tr("delete"), onclick: deleteIt }, [icon("trash")]) : null,
   ]);
 }
 
@@ -446,37 +496,11 @@ function statsSheet() {
   ]));
 }
 
-function donateSheet() {
-  const { el } = host;
-  const agree = el("input", { type: "checkbox" });
-  const send = el("button", { class: "btn primary", type: "button", disabled: true, text: tr("donateDataSubmit") });
-  agree.addEventListener("change", () => (send.disabled = !agree.checked));
-  send.addEventListener("click", async () => {
-    send.disabled = true;
-    try {
-      await api.donate(doc.id, doc.folder);
-      doc.entry.donated = true;
-      host.sheet.close();
-      host.toast(tr("donateDataSuccess"));
-      render();
-    } catch (err) {
-      host.toast(serverError(err.data, "donateDataError"));
-      send.disabled = false;
-    }
-  });
-  host.sheet.open(tr("donateDataTitle"), el("div", { class: "stack" }, [
-    el("p", { text: tr("donateDataMessage") }),
-    el("a", { href: "https://huggingface.co/datasets/ivrit-ai/v2-text/blob/main/LICENSE", target: "_blank", rel: "noopener", text: tr("donateDataLicenseLink") }),
-    el("label", { class: "tr-check" }, [agree, el("span", { text: tr("donateDataCheckbox") })]),
-    el("div", { class: "row end" }, [send]),
-  ]));
-}
-
 async function deleteIt() {
   if (!(await host.ask(tr("deleteConfirm", { filename: doc.entry.source_filename || "" }), { ok: tr("delete"), danger: true }))) return;
   try {
     await api.remove(doc.id, doc.folder);
-    localStorage.removeItem(`editDraft:${doc.id}`);
+    localStorage.removeItem(doc.source.draftKey(doc.id));
     const folder = doc.folder;
     doc = null;
     hooks.back(folder);
@@ -501,23 +525,25 @@ async function stopEditing() {
   editing = false;
   working = null;
   picking = null;
-  localStorage.removeItem(`editDraft:${doc.id}`);
+  localStorage.removeItem(doc.source.draftKey(doc.id));
   render();
 }
 
 async function saveEditing(button) {
   button.disabled = true;
   try {
-    await api.saveEdits(doc.id, working, doc.folder);
-    doc.saved = normalizeEdits(working);
+    const { saved, note } = await doc.source.saveEdits(doc.id, working, doc.folder);
+    doc.saved = normalizeEdits(saved);
     editing = false;
     working = null;
     picking = null;
-    localStorage.removeItem(`editDraft:${doc.id}`);
-    host.toast(tr("editsSaved"));
+    localStorage.removeItem(doc.source.draftKey(doc.id));
+    host.toast(tr(note));
     render();
   } catch (err) {
     button.disabled = false;
+    // Put off by the user (a conflict they chose not to settle now): nothing to say.
+    if (err.cancelled) return;
     host.toast(serverError(err.data, "editsSaveError"));
   }
 }

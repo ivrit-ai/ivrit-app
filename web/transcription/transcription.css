@@ -670,3 +670,54 @@ button.tr-who::after,
 .tr-device-note p:last-child {
   margin-bottom: 0;
 }
+
+/* Files shared with ivrit.ai (shared.js): a new link, a link that leads nowhere
+   (yet), the conflict sheet's theirs and mine, the upload sheet's switch. */
+.tr-link {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.tr-notice {
+  margin-top: 14px;
+}
+
+.tr-conflict .stack {
+  gap: 4px;
+}
+
+.tr-shared-choice {
+  gap: 8px;
+}
+
+/* The admins' page (admin.js). */
+.tr-admin .card {
+  margin-bottom: 14px;
+}
+
+.tr-admin h3 {
+  margin: 0;
+}
+
+.tr-admin-file {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tr-admin-file .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tr-admin textarea.tr-input {
+  min-height: 72px;
+  resize: vertical;
+}

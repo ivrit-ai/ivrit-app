@@ -16,6 +16,8 @@ import re
 import os
 import asyncio
 import logging
+import secrets
+import time
 
 logger = logging.getLogger("transcribe_service.db")
 
@@ -131,6 +133,21 @@ class Database:
                 rows = await cur.fetchall()
                 await cur.close()
             return [dict(r) for r in rows]
+
+    async def write_returning(self, sql: str, *params):
+        """A write with RETURNING, as one statement: the row it returned, or None when
+        it changed nothing (a conditional UPDATE that did not match, an INSERT ... ON
+        CONFLICT DO NOTHING that met a conflict)."""
+        sql = self._q(sql)
+        if self.backend == "postgres":
+            row = await self._pool.fetchrow(sql, *params)
+            return dict(row) if row else None
+        async with self._lock:
+            cur = await self._conn.execute(sql, params)
+            row = await cur.fetchone()
+            await cur.close()
+            await self._conn.commit()
+        return dict(row) if row else None
 
     # ---- quota buckets ----
 
@@ -280,9 +297,203 @@ class Database:
         await self.execute("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_email = ?", endpoint, user_email)
 
     async def delete_user(self, user_email: str):
-        """Everything kept here about one account (its account is being deleted)."""
-        for table in ("quota_buckets", "drive_grants", "user_settings", "push_subscriptions"):
+        """Everything kept here about one account (its account is being deleted). What
+        it gave to shared files stays, under its pseudonym instead of its address, so
+        the files' history holds together without naming the person."""
+        for table in ("quota_buckets", "drive_grants", "user_settings", "push_subscriptions", "consents"):
             await self.execute(f"DELETE FROM {table} WHERE user_email = ?", user_email)
+        took_part = await self.fetchrow(
+            "SELECT 1 AS yes FROM shared_versions WHERE saved_by = ? UNION ALL "
+            "SELECT 1 FROM shared_files WHERE uploader_email = ? LIMIT 1",
+            user_email,
+            user_email,
+        )
+        if took_part:
+            pseudonym = await self.pseudonym_for(user_email, int(time.time()))
+            await self.execute("UPDATE shared_versions SET saved_by = ? WHERE saved_by = ?", pseudonym, user_email)
+            await self.execute(
+                "UPDATE shared_files SET uploader_email = ? WHERE uploader_email = ?", pseudonym, user_email
+            )
+        for table in ("quota_caps", "pseudonyms"):
+            await self.execute(f"DELETE FROM {table} WHERE email = ?", user_email)
+
+    # ---- quota caps that admins set (the bucket itself is the hub's, or quota_buckets) ----
+
+    async def set_quota_cap(self, email: str, cap_seconds: float, note, set_by: str, set_at: int):
+        await self.execute(
+            "INSERT INTO quota_caps (email, cap_seconds, note, set_by, set_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (email) DO UPDATE SET cap_seconds = excluded.cap_seconds, note = excluded.note, "
+            "set_by = excluded.set_by, set_at = excluded.set_at",
+            email,
+            cap_seconds,
+            note,
+            set_by,
+            set_at,
+        )
+
+    async def remove_quota_cap(self, email: str):
+        await self.execute("DELETE FROM quota_caps WHERE email = ?", email)
+
+    async def list_quota_caps(self) -> list:
+        return await self.fetch("SELECT * FROM quota_caps ORDER BY set_at DESC")
+
+    # ---- shared files: the files ----
+
+    async def add_shared_file(
+        self,
+        shared_id: str,
+        code: str,
+        uploader_email: str,
+        source_filename: str,
+        language: str,
+        duration_seconds: float,
+        origin: str,
+        created_at: int,
+        ready_at,
+        rights_confirmed_at: int,
+        rights_text_version: str,
+    ):
+        await self.execute(
+            "INSERT INTO shared_files (id, code, uploader_email, source_filename, language, duration_seconds, "
+            "origin, created_at, ready_at, rights_confirmed_at, rights_text_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            shared_id,
+            code,
+            uploader_email,
+            source_filename,
+            language,
+            duration_seconds,
+            origin,
+            created_at,
+            ready_at,
+            rights_confirmed_at,
+            rights_text_version,
+        )
+
+    # A shared file with its latest version (null when nobody saved yet).
+    _SHARED_WITH_LATEST = (
+        "SELECT f.*, v.version, v.saved_by, v.saved_at FROM shared_files f "
+        "LEFT JOIN shared_versions v ON v.shared_id = f.id "
+        "AND v.version = (SELECT MAX(w.version) FROM shared_versions w WHERE w.shared_id = f.id) "
+    )
+
+    async def get_shared_by_code(self, code: str):
+        return await self.fetchrow(self._SHARED_WITH_LATEST + "WHERE f.code = ?", code)
+
+    async def get_shared(self, shared_id: str):
+        return await self.fetchrow(self._SHARED_WITH_LATEST + "WHERE f.id = ?", shared_id)
+
+    async def list_shared(self) -> list:
+        return await self.fetch(self._SHARED_WITH_LATEST + "ORDER BY f.created_at DESC")
+
+    async def list_shared_by(self, uploader_email: str) -> list:
+        return await self.fetch(
+            self._SHARED_WITH_LATEST + "WHERE f.uploader_email = ? ORDER BY f.created_at DESC", uploader_email
+        )
+
+    async def count_shared_by(self, uploader_email: str, origin: str, since: int) -> int:
+        row = await self.fetchrow(
+            "SELECT COUNT(*) AS n FROM shared_files WHERE uploader_email = ? AND origin = ? AND created_at >= ?",
+            uploader_email,
+            origin,
+            since,
+        )
+        return row["n"]
+
+    async def set_shared_ready(self, shared_id: str, at: int):
+        await self.execute("UPDATE shared_files SET ready_at = ?, failure_reason = NULL WHERE id = ?", at, shared_id)
+
+    async def set_shared_failed(self, shared_id: str, reason: str):
+        await self.execute(
+            "UPDATE shared_files SET failure_reason = ? WHERE id = ? AND ready_at IS NULL", reason, shared_id
+        )
+
+    async def set_shared_link(self, shared_id: str, enabled: bool):
+        await self.execute("UPDATE shared_files SET link_enabled = ? WHERE id = ?", enabled, shared_id)
+
+    async def set_shared_code(self, shared_id: str, code: str):
+        await self.execute("UPDATE shared_files SET code = ? WHERE id = ?", code, shared_id)
+
+    async def set_shared_exported(self, shared_id: str, at: int, version):
+        await self.execute(
+            "UPDATE shared_files SET exported_at = ?, exported_version = ?, export_error = NULL WHERE id = ?",
+            at,
+            version,
+            shared_id,
+        )
+
+    async def set_shared_export_error(self, shared_id: str, error: str):
+        await self.execute("UPDATE shared_files SET export_error = ? WHERE id = ?", error, shared_id)
+
+    # ---- shared files: versions ----
+
+    async def get_shared_version(self, shared_id: str, version: int):
+        return await self.fetchrow(
+            "SELECT * FROM shared_versions WHERE shared_id = ? AND version = ?", shared_id, version
+        )
+
+    async def latest_shared_version(self, shared_id: str):
+        return await self.fetchrow(
+            "SELECT * FROM shared_versions WHERE shared_id = ? ORDER BY version DESC LIMIT 1", shared_id
+        )
+
+    async def add_shared_version(
+        self, shared_id: str, version: int, base: int, object_key: str, saved_by: str, saved_at: int
+    ) -> bool:
+        """Claim this version number for a save: False when another save took it first."""
+        row = await self.write_returning(
+            "INSERT INTO shared_versions (shared_id, version, base, object_key, saved_by, saved_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (shared_id, version) DO NOTHING RETURNING version",
+            shared_id,
+            version,
+            base,
+            object_key,
+            saved_by,
+            saved_at,
+        )
+        return row is not None
+
+    async def list_shared_versions(self, shared_id: str) -> list:
+        return await self.fetch(
+            "SELECT version, base, saved_by, saved_at FROM shared_versions WHERE shared_id = ? ORDER BY version",
+            shared_id,
+        )
+
+    # ---- consents ----
+
+    async def add_consent(self, user_email: str, kind: str, version: str, accepted_at: int):
+        await self.execute(
+            "INSERT INTO consents (user_email, kind, version, accepted_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (user_email, kind, version) DO NOTHING",
+            user_email,
+            kind,
+            version,
+            accepted_at,
+        )
+
+    async def get_consent(self, user_email: str, kind: str, version: str):
+        return await self.fetchrow(
+            "SELECT accepted_at FROM consents WHERE user_email = ? AND kind = ? AND version = ?",
+            user_email,
+            kind,
+            version,
+        )
+
+    # ---- pseudonyms (exports name nobody) ----
+
+    async def pseudonym_for(self, email: str, at: int) -> str:
+        """This person's stand-in, made the first time it is asked for. An address that
+        is a pseudonym already (its account deleted) is its own."""
+        if email.startswith("p_"):
+            return email
+        await self.execute(
+            "INSERT INTO pseudonyms (email, pseudonym, created_at) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING",
+            email,
+            "p_" + secrets.token_hex(8),
+            at,
+        )
+        row = await self.fetchrow("SELECT pseudonym FROM pseudonyms WHERE email = ?", email)
+        return row["pseudonym"]
 
     # ---- stats counters ----
 
