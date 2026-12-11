@@ -5947,15 +5947,26 @@ if APP_SITE:
         raw = await clips_storage_backend.download_file_bytes(toc_id, identifier) if toc_id else None
         entries = json.loads(gzip.decompress(raw)).get("entries", []) if raw else []
         folder_id = None
-        try:
-            folder_id = await clips_storage_backend.ensure_folder(identifier)
-        except Exception:
-            pass
+        if entries:
+            # The folder holds them, so this finds it; with none saved, a check creates nothing.
+            try:
+                folder_id = await clips_storage_backend.ensure_folder(identifier)
+            except Exception:
+                pass
+        last = max(filter(None, (_clip_saved_at(e.get("saved_at")) for e in entries)), default=None)
         return JSONResponse({
             "count": len(entries),
-            "last_saved_at": max((e.get("saved_at") or "" for e in entries), default=None) or None,
+            "last_saved_at": last.isoformat() if last else None,
             "folder_url": f"https://drive.google.com/drive/folders/{folder_id}" if folder_id else None,
         }, headers={"Cache-Control": "no-store"})
+
+    def _clip_saved_at(stamp):
+        # Clips saved before saved_at carried its zone were stamped in UTC without one.
+        try:
+            when = datetime.fromisoformat(stamp)
+        except (TypeError, ValueError):
+            return None
+        return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
     @app.post("/auth/drive", include_in_schema=False)
     async def connect_drive(request: Request):

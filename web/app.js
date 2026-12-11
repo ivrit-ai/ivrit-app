@@ -1942,11 +1942,15 @@ async function setClipsToDrive(on) {
 // Once, after signing in for the first time.
 async function askClips() {
   const settings = await loadSettings();
+  renderClipsSetting();
   if (!settings || settings.clipsToDrive !== null) return saveClips();
   const yes = await ask(t("clipsAsk"), { ok: t("clipsYes") });
   await setClipsToDrive(yes).catch(() => toast(t("error", "settings")));
   renderClipsSetting();
 }
+
+// Checked once on its own when the switch shows on; after that, on request.
+let clipsChecked = false;
 
 function renderClipsSetting() {
   for (const id of ["clips-drive", "clips-drive-inbox"]) {
@@ -1957,14 +1961,20 @@ function renderClipsSetting() {
   $("clips-check").hidden = !state.settings?.clipsToDrive;
   if (!state.settings?.clipsToDrive) {
     $("clips-folder").hidden = true;
+    $("clips-connect").hidden = true;
     $("clips-status").textContent = state.settings ? t("clipsStatusOff") : "";
-  }
+  } else if (!clipsChecked) checkClips();
 }
 
 // The way to see that it works: what the server finds in the Drive folder itself,
 // not just what this device sent.
 async function checkClips() {
+  clipsChecked = true;
   $("clips-status").textContent = t("clipsChecking");
+  $("clips-connect").hidden = true;
+  try {
+    await savingClips;
+  } catch {}
   try {
     const r = await server("/clips/status");
     $("clips-status").textContent = r.count
@@ -1975,10 +1985,22 @@ async function checkClips() {
       $("clips-folder").hidden = false;
     }
   } catch (err) {
-    $("clips-status").textContent = t("error", err.status === 409 ? "drive_not_connected" : "status");
+    // Drive no longer connected: say so, and offer the way back rather than a code.
+    const disconnected = err.status === 409;
+    if (disconnected && state.settings) state.settings.driveConnected = false;
+    $("clips-status").textContent = t(disconnected ? "clipsNotConnected" : "clipsCheckFailed");
+    $("clips-connect").hidden = !disconnected;
   }
 }
 $("clips-check").addEventListener("click", checkClips);
+
+$("clips-connect").addEventListener("click", async () => {
+  if (!(await connectDrive())) return;
+  await loadSettings();
+  renderClipsSetting();
+  saveClips();
+  checkClips();
+});
 
 for (const id of ["clips-drive", "clips-drive-inbox"]) {
   $(id).addEventListener("change", async (event) => {
@@ -1986,10 +2008,7 @@ for (const id of ["clips-drive", "clips-drive-inbox"]) {
     event.target.disabled = true;
     try {
       if (!(await setClipsToDrive(on))) event.target.checked = !on;
-      else if (on) {
-        await savingClips;
-        checkClips();
-      }
+      else if (on) checkClips();
     } catch {
       event.target.checked = !on;
       toast(t("error", "settings"));
@@ -2668,6 +2687,8 @@ async function start() {
   if (new URLSearchParams(location.search).has("results")) showView("transcribe");
   reconcile();
   if (!(await tellNoTurboOnce()) && !(await announceNotifications())) askClips();
+  // The question waits for another visit, but the bar in Messages shows now.
+  else loadSettings().then(() => (renderClipsSetting(), saveClips()));
 }
 
 start();
