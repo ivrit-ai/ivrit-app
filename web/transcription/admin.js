@@ -300,15 +300,17 @@ function kindBars(notifications) {
 
 // ------------------------------------------------------------------ broadcasts
 
-// Links in a broadcast's text, live (as the pop-up shows them: web/app.js).
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]]/g;
+// Links in a broadcast's text, live, found as the pop-up finds them (web/app.js).
+const URL_IN_TEXT =
+  /(?<![@\w.\/])(?:(?:https?:\/\/|www\.)[^\s<>"']*[^\s<>"'.,;:!?)\]]|[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:ai|com|org|net|io|il)\b(?:\/[^\s<>"']*[^\s<>"'.,;:!?)\]])?)/gi;
 function withLinks(text) {
   const { el } = host;
   const nodes = [];
   let at = 0;
   for (const match of text.matchAll(URL_IN_TEXT)) {
     if (match.index > at) nodes.push(document.createTextNode(text.slice(at, match.index)));
-    nodes.push(el("a", { href: match[0], text: match[0], target: "_blank", rel: "noopener noreferrer", dir: "ltr" }));
+    const href = /^https?:\/\//i.test(match[0]) ? match[0] : `https://${match[0]}`;
+    nodes.push(el("a", { href, text: match[0], target: "_blank", rel: "noopener noreferrer", dir: "ltr" }));
     at = match.index + match[0].length;
   }
   if (at < text.length) nodes.push(document.createTextNode(text.slice(at)));

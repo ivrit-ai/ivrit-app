@@ -431,24 +431,31 @@ async function announceNotifications() {
   return true;
 }
 
-// ---------------------------------------------------------------- broadcasts
+// ---------------------------------------------------------------- links in text
 
-// The admins' one-time messages to everyone with notifications on (Communicator's
-// broadcasts, kept 14 days): each shows once, as a pop-up, whenever the app is open
-// next - a notification brought it or not - and is marked read when closed. Links in
-// its text work, and a click on one is reported too; the admins see all three counted.
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]]/g;
+// Addresses in a message's text, live: with their scheme, from www., or a bare domain
+// of the usual endings (ivrit.ai/news), never the domain of an email address. A
+// link to this site opens here; any other opens outside (in the app, in the phone's
+// browser: see below). clicked() is told first.
+const URL_IN_TEXT =
+  /(?<![@\w.\/])(?:(?:https?:\/\/|www\.)[^\s<>"']*[^\s<>"'.,;:!?)\]]|[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:ai|com|org|net|io|il)\b(?:\/[^\s<>"']*[^\s<>"'.,;:!?)\]])?)/gi;
 
-function linkTo(href, clicked) {
+function linkTo(text, clicked) {
+  const href = /^https?:\/\//i.test(text) ? text : `https://${text}`;
   if (ownLink(href)) {
-    return el("a", { href, text: href, dir: "ltr", onclick: (event) => {
+    return el("a", { href, text, dir: "ltr", onclick: (event) => {
       event.preventDefault();
+      event.stopPropagation();
       clicked();
-      $("broadcast").close();
+      if ($("broadcast").open) $("broadcast").close();
       openOwnLink(href);
     } });
   }
-  return el("a", { href, text: href, dir: "ltr", target: "_blank", rel: "noopener noreferrer", onclick: clicked });
+  return el("a", { href, text, dir: "ltr", target: "_blank", rel: "noopener noreferrer", onclick: (event) => {
+    event.stopPropagation();
+    clicked();
+    openOutside(event);
+  } });
 }
 
 function withLinks(text, clicked) {
@@ -463,6 +470,27 @@ function withLinks(text, clicked) {
   return nodes;
 }
 
+// In the app, a link that leaves this site opens in the phone's browser (Capacitor's
+// Browser): the WebView would not open target=_blank itself. Every such link in the
+// app, from wherever its click comes.
+function openOutside(event) {
+  const a = event.target.closest?.("a[href]");
+  if (!shell || !a || event.defaultPrevented) return;
+  const url = new URL(a.href, location.href);
+  if (url.origin === location.origin || !/^https?:$/.test(url.protocol)) return;
+  event.preventDefault();
+  shell.browser.open({ url: url.href }).catch(() => {});
+}
+if (shell) document.addEventListener("click", openOutside);
+
+// ---------------------------------------------------------------- broadcasts
+
+// The admins' one-time messages to everyone with notifications on (Communicator's
+// broadcasts, kept 14 days): each shows once, as a pop-up, whenever the app is open
+// next - a notification brought it or not - and is marked read when closed; tapping
+// its notification shows it again. Links in its text work, and a click on one is
+// reported too; the admins see all three counted.
+
 function popUp(broadcast) {
   const dialog = $("broadcast");
   const clicked = () => post(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/click`).catch(() => {});
@@ -472,11 +500,12 @@ function popUp(broadcast) {
   return new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
 }
 
-// Shows what is waiting, one after another; true if anything was. Not over another
-// dialog (it waits for the next time), nor twice at once.
+// Shows what is waiting, one after another; true if anything was (or is being shown,
+// so nothing else asks meanwhile). Not over another dialog: it waits for the next time.
 let broadcastsShowing = false;
 async function showBroadcasts() {
-  if (!state.me || state.me.offline || broadcastsShowing || $("confirm").open || $("sheet").open) return false;
+  if (broadcastsShowing) return true;
+  if (!state.me || state.me.offline || $("confirm").open || $("sheet").open) return false;
   broadcastsShowing = true;
   try {
     const waiting = await api("/api/broadcasts/pending").catch(() => []);
@@ -485,6 +514,23 @@ async function showBroadcasts() {
       await post(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/read`).catch(() => {});
     }
     return Boolean(waiting?.length);
+  } finally {
+    broadcastsShowing = false;
+  }
+}
+
+// Its notification tapped (the message's id): that broadcast's pop-up, read before or
+// not. Not awaited by the opening: it shows while the app goes on starting.
+async function showTappedBroadcast(notificationId) {
+  if (broadcastsShowing) return;
+  broadcastsShowing = true;
+  try {
+    const broadcast = await api(`/api/broadcasts/for/${encodeURIComponent(notificationId)}`);
+    if ($("confirm").open || $("sheet").open) return;
+    await popUp(broadcast);
+    await post(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/read`).catch(() => {});
+  } catch {
+    // Not a broadcast after all, or gone: the inbox shows the message.
   } finally {
     broadcastsShowing = false;
   }
@@ -740,9 +786,8 @@ function renderMessage(m, index) {
         class: `msg-body${expanded ? "" : " clamp"}${m.kind === "pending" ? " pending" : ""}`,
         dir: "auto",
         lang: m.lang ?? undefined,
-        text: m.body,
         onclick: () => toggle(m),
-      })
+      }, withLinks(m.body, () => read([m.id])))
     : null;
   const more = el("button", { class: "act more", type: "button", hidden: true, text: expanded ? t("showLess") : t("showMore"), onclick: () => toggle(m) });
 
@@ -941,6 +986,8 @@ async function openFromHash() {
   state.query = "";
   $("search").value = "";
   const message = state.messages.find((m) => m.id === id);
+  // A broadcast's, or one not synced yet that may be: its pop-up (else the inbox, as here).
+  if (!message || message.kind === "broadcast") showTappedBroadcast(id);
   if (message?.url && ownLink(message.url)) {
     read([id]);
     return openOwnLink(message.url);
