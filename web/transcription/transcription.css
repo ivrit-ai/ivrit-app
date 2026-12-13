@@ -672,7 +672,7 @@ button.tr-who::after,
 }
 
 /* Files shared with ivrit.ai (shared.js): a new link, a link that leads nowhere
-   (yet), the conflict sheet's theirs and mine, the upload sheet's switch. */
+   (yet), the conflict sheet's theirs and mine. */
 .tr-link {
   margin: 0;
   padding: 8px 10px;
@@ -691,10 +691,6 @@ button.tr-who::after,
 
 .tr-conflict .stack {
   gap: 4px;
-}
-
-.tr-shared-choice {
-  gap: 8px;
 }
 
 /* The admins' page (admin.js). */

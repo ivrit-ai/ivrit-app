@@ -201,7 +201,10 @@ function settle(conflicts) {
   });
 }
 
-// ------------------------------------------------------------------ uploading
+// ------------------------------------------------------------------ sharing a transcript one has
+
+// Only from its own screen, once it is transcribed: never in Settings, never as a
+// file is sent.
 
 // The rights a sharer confirms, with the license they point at.
 function rightsText() {
@@ -211,32 +214,6 @@ function rightsText() {
     el("a", { class: "sub", href: licenseUrl(), target: "_blank", rel: "noopener", text: tr("licenseLink") }),
   ]);
 }
-
-// The upload sheet's part: a switch to share the files with ivrit.ai, and, when on,
-// the rights confirmed: {node, shared(), rightsConfirmed()}. onChange(on) lets the
-// sheet hide what applies to the user's own files only.
-export function uploadChoice(onChange) {
-  const { el } = host;
-  const on = el("input", { type: "checkbox" });
-  // Required only while sharing: the form checks it then, and only then.
-  const rights = el("input", { type: "checkbox" });
-  const rightsRow = el("label", { class: "tr-check", hidden: true }, [rights, rightsText()]);
-  on.addEventListener("change", () => {
-    rightsRow.hidden = !on.checked;
-    rights.required = on.checked;
-    onChange(on.checked);
-  });
-  const node = el("div", { class: "stack tr-shared-choice" }, [
-    el("label", { class: "tr-check" }, [on, el("span", {}, [
-      el("span", { text: tr("sharedUpload") }),
-      el("span", { class: "sub", text: tr("sharedUploadSub", { max: (me?.maxHours ?? 0).toFixed(1) }) }),
-    ])]),
-    rightsRow,
-  ]);
-  return { node, shared: () => on.checked, rightsConfirmed: () => rights.checked };
-}
-
-// ------------------------------------------------------------------ sharing a transcript one has
 
 // A transcript of the user's own (in Drive, or on this device), shared as it is, its
 // edits so far its first version; then its link, to copy. done() once it is shared.

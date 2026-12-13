@@ -1,5 +1,6 @@
-// Transcribing's settings, in the app's Settings: transcribing on the user's
-// devices only, the model the phone does it with (where it can run ivrit.ai's Turbo
+// Transcribing's settings, in the app's Settings: where to transcribe from this
+// browser or phone (ivrit.ai's servers, or here for Hebrew), transcribing on the
+// user's devices only, the model the phone does it with (where it can run ivrit.ai's Turbo
 // model), the user's own RunPod key (no weekly limit, more languages; kept
 // encrypted in their Drive, never shown again), its balance, and Stats for Nerds.
 
@@ -20,6 +21,30 @@ export async function render(box, host, onChange) {
     box.replaceChildren(el("p", { class: "muted", text: tr("runpodHelpText") }));
     return;
   }
+  // Where new files are transcribed, here (localStorage, read by the new-file sheet):
+  // ivrit.ai's servers, with speakers (the default), or this device, Hebrew only.
+  // Only where this browser or phone can transcribe, and not when it is the user's
+  // devices only, which decides for every device.
+  const canHere = local.supported() || (!boot.device && Boolean(host.canTranscribeOnPhone?.()));
+  const whereBox = el("div", { class: "tr-field", hidden: boot.localOnly || !canHere });
+  const drawWhere = () => {
+    const where = localStorage.getItem("tr_where") === "device" ? "device" : "server";
+    const option = (value, label, sub) => el("button", {
+      class: "tr-choice-row", type: "button", "aria-pressed": String(where === value),
+      onclick: () => {
+        localStorage.setItem("tr_where", value);
+        drawWhere();
+      },
+    }, [el("span", { text: label }), el("span", { class: "sub", text: sub })]);
+    whereBox.replaceChildren(
+      el("span", { class: "muted", text: tr("whereTitle") }),
+      el("div", { class: "seg wide tr-where", role: "group" }, [
+        option("server", tr("whereServer"), tr("whereServerSub")),
+        option("device", tr("whereDevice"), tr(host.deviceSpeakers?.() ? "whereDeviceSubSpeakers" : "whereDeviceSub")),
+      ]),
+    );
+  };
+  drawWhere();
   // On the user's devices only: their audio is never transcribed on a server
   // (and the server refuses it).
   const onDevice = el("input", { type: "checkbox", checked: Boolean(boot.localOnly), disabled: !local.supported() && !boot.localOnly });
@@ -52,6 +77,7 @@ export async function render(box, host, onChange) {
   const input = el("input", { class: "tr-input", type: "password", autocomplete: "off", placeholder: tr("runpodKeyPlaceholder"), dir: "ltr" });
   const save = el("button", { class: "btn primary small", type: "submit", text: tr("save") });
   const form = el("form", { class: "stack" }, [
+    whereBox,
     onDeviceBox,
     phoneModelBox,
     el("p", { class: "muted", text: tr("runpodHelpText") }),
