@@ -1,5 +1,5 @@
 import { LOCALES, detectLocale, hebrewScript, localized, locale, setLocale, t } from "./i18n.js";
-import { ApiError, createCommunicator } from "./client/communicator.js";
+import { ApiError, createCommunicator, pushSupported } from "./client/communicator.js";
 import * as transcribeApi from "./transcription/api.js";
 import * as transcription from "./transcription/view.js";
 import * as live from "./transcription/live-view.js";
@@ -300,15 +300,16 @@ const notify = shell
         });
       },
     }
-  : // In a browser there are none: notifications come through the ivrit.ai app on
-    // a phone, and here new messages show while the page is open.
+  : // In a browser: web push, through Communicator, to this browser while it runs
+    // (the site is not installed, so iPhones and iPads, which push only to
+    // installed sites, have none).
     {
-      supported: () => false,
-      permission: () => "unsupported",
+      supported: pushSupported,
+      permission: () => (pushSupported() ? Notification.permission : "unsupported"),
       popupOff: () => false,
       async refresh() {},
-      request: async () => "unsupported",
-      register: async () => null,
+      request: () => Notification.requestPermission(),
+      register: () => communicator.registerDevice(),
     };
 
 const registerThisDevice = () => notify.register();
@@ -351,7 +352,7 @@ async function enableNotifications({ unasked = false } = {}) {
     if (permission !== "granted") {
       // Answered at once, no dialog shown: the phone will not ask (it was
       // turned down before), so its settings are where they are turned on.
-      if (Date.now() - asked < 700 && !unasked) {
+      if (shell && Date.now() - asked < 700 && !unasked) {
         state.inNotificationSettings = true;
         shell.ivrit.openNotificationSettings().catch(() => {});
         return "settings";
@@ -430,6 +431,65 @@ async function announceNotifications() {
   return true;
 }
 
+// ---------------------------------------------------------------- broadcasts
+
+// The admins' one-time messages to everyone with notifications on (Communicator's
+// broadcasts, kept 14 days): each shows once, as a pop-up, whenever the app is open
+// next - a notification brought it or not - and is marked read when closed. Links in
+// its text work, and a click on one is reported too; the admins see all three counted.
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]]/g;
+
+function linkTo(href, clicked) {
+  if (ownLink(href)) {
+    return el("a", { href, text: href, dir: "ltr", onclick: (event) => {
+      event.preventDefault();
+      clicked();
+      $("broadcast").close();
+      openOwnLink(href);
+    } });
+  }
+  return el("a", { href, text: href, dir: "ltr", target: "_blank", rel: "noopener noreferrer", onclick: clicked });
+}
+
+function withLinks(text, clicked) {
+  const nodes = [];
+  let at = 0;
+  for (const match of text.matchAll(URL_IN_TEXT)) {
+    if (match.index > at) nodes.push(document.createTextNode(text.slice(at, match.index)));
+    nodes.push(linkTo(match[0], clicked));
+    at = match.index + match[0].length;
+  }
+  if (at < text.length) nodes.push(document.createTextNode(text.slice(at)));
+  return nodes;
+}
+
+function popUp(broadcast) {
+  const dialog = $("broadcast");
+  const clicked = () => post(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/click`).catch(() => {});
+  $("broadcast-title").textContent = broadcast.title;
+  $("broadcast-body").replaceChildren(...withLinks(broadcast.body || "", clicked));
+  dialog.showModal();
+  return new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
+}
+
+// Shows what is waiting, one after another; true if anything was. Not over another
+// dialog (it waits for the next time), nor twice at once.
+let broadcastsShowing = false;
+async function showBroadcasts() {
+  if (!state.me || state.me.offline || broadcastsShowing || $("confirm").open || $("sheet").open) return false;
+  broadcastsShowing = true;
+  try {
+    const waiting = await api("/api/broadcasts/pending").catch(() => []);
+    for (const broadcast of waiting ?? []) {
+      await popUp(broadcast);
+      await post(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/read`).catch(() => {});
+    }
+    return Boolean(waiting?.length);
+  } finally {
+    broadcastsShowing = false;
+  }
+}
+
 // The Android app's opens (server/usage.py), counted here for builds that do not count
 // them themselves: from "usage" in their features on, the app counts its opens and
 // notifications natively (Usage.java) and sends them on its own. An open is a start,
@@ -497,7 +557,6 @@ function troubleWithoutPush() {
 // Why notifications cannot reach this device, or null when nothing is known to
 // be wrong. "default" (never asked) is not trouble: it is a question to ask.
 function notificationTrouble() {
-  if (!shell) return null;
   if (!notify.supported()) return troubleWithoutPush();
   if (notify.permission() === "denied") return "denied";
   if (notify.permission() === "granted" && state.pushFailed) return "failed";
@@ -506,11 +565,22 @@ function notificationTrouble() {
 }
 
 function helpSteps(trouble) {
-  const ios = nativeStatus?.platform === "ios" && trouble !== "failed" ? "Ios" : "";
-  return t(`${trouble === "nopopup" ? "helpAppPopup" : trouble === "denied" ? "helpAppDenied" : "helpAppFailed"}${ios}`);
+  if (shell) {
+    const ios = nativeStatus?.platform === "ios" && trouble !== "failed" ? "Ios" : "";
+    return t(`${trouble === "nopopup" ? "helpAppPopup" : trouble === "denied" ? "helpAppDenied" : "helpAppFailed"}${ios}`);
+  }
+  const { os, browser } = platform();
+  const host = location.host;
+  if (trouble === "failed") return browser === "brave" ? t("helpBrave") : t("helpFailed");
+  if (trouble === "unsupported") return t(os === "ios" ? "helpIosBrowser" : "helpFailed");
+  if (os === "android") return browser === "samsung" ? t("helpSamsung", host) : t("helpAndroid", host);
+  if (browser === "firefox") return t("helpFirefox", host);
+  if (browser === "safari") return t("helpSafari", host);
+  if (["chrome", "edge", "brave"].includes(browser)) return t("helpChromium", host);
+  return t("helpGeneric");
 }
 
-// Steps for this phone, and what to do once they are done.
+// Steps for this phone or browser, and what to do once they are done.
 function helpPanel(trouble, { retry } = {}) {
   const actions = [];
   // In the app, the right settings screen is one tap away.
@@ -523,11 +593,25 @@ function helpPanel(trouble, { retry } = {}) {
     actions.push(el("button", { class: "btn primary", type: "button", text: t("helpRetry"), onclick: retry }));
   }
   return el("div", { class: "help" }, [
-    el("h3", { text: t(`helpTitle_${trouble}`) }),
-    el("p", { class: "muted", text: t(trouble === "nopopup" ? "helpLeadPopup" : "helpLead") }),
+    el("h3", { text: t(shell ? `helpTitle_${trouble}` : `helpBrowserTitle_${trouble}`) }),
+    el("p", { class: "muted", text: t(trouble === "nopopup" ? "helpLeadPopup" : shell ? "helpLead" : "helpBrowserLead") }),
     el("ol", {}, helpSteps(trouble).map((step) => el("li", { text: step }))),
+    !shell && trouble === "denied" ? el("p", { class: "hint", text: t("helpSystem") }) : null,
     actions.length ? el("div", { class: "row" }, actions) : null,
   ]);
+}
+
+// Permission changes (the user fixing it in site settings) re-render whatever
+// is showing, where the browser reports them.
+if (!shell) {
+  navigator.permissions
+    ?.query({ name: "notifications" })
+    .then((status) => {
+      status.onchange = () => {
+        if (state.me && state.view === "settings") renderPermission();
+      };
+    })
+    .catch(() => {});
 }
 
 // "I've allowed them": look again, and carry on if they were.
@@ -1131,14 +1215,6 @@ async function changeLocale(next) {
 }
 
 function renderPermission() {
-  if (!shell) {
-    $("permission").textContent = t("notifyInApp");
-    $("permission").hidden = false;
-    $("permission-help").replaceChildren();
-    $("enable").hidden = true;
-    $("test").hidden = true;
-    return;
-  }
   const permission = notify.supported() ? notify.permission() : "unsupported";
   const trouble = notificationTrouble();
   const copy = { unsupported: "permUnsupported", default: "permDefault", granted: "permGranted", denied: "permDenied" };
@@ -1275,7 +1351,15 @@ async function renderDiagnostics() {
     $("diagnostics").replaceChildren(...rows.flatMap(([term, value]) => [el("dt", { text: term }), el("dd", { text: value })]));
     return;
   }
-  const rows = [[t("serviceWorker"), "serviceWorker" in navigator ? "supported" : "missing"]];
+  const rows = [
+    [t("permission"), notify.permission()],
+    [t("serviceWorker"), "serviceWorker" in navigator ? "supported" : "missing"],
+  ];
+  if (pushSupported()) {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    rows.push([t("pushService"), sub ? new URL(sub.endpoint).host : t("notSubscribed")]);
+  }
   $("diagnostics").replaceChildren(...rows.flatMap(([term, value]) => [el("dt", { text: term }), el("dd", { text: value })]));
 }
 
@@ -1742,6 +1826,12 @@ const transcriptionHost = {
     if (!res.ok) throw new transcribeApi.ApiRefusal(res.status, await res.json().catch(() => null));
     return res;
   },
+  // Communicator's API with the app's session (the admins' broadcasts): JSON, or
+  // the refusal as above.
+  communicator: (path, { method = "GET", body } = {}) =>
+    (method === "GET" ? api(path) : post(path, body)).catch((err) => {
+      throw err instanceof ApiError ? new transcribeApi.ApiRefusal(err.status, err.detail) : err;
+    }),
   toast: (message) => toast(message),
   ask,
   // A transcription is on its way: the moment to ask about notifications, once.
@@ -2429,7 +2519,11 @@ addEventListener("scroll", () => document.querySelector(".bar").classList.toggle
 // synced), a notification was tapped, files were shared in, or Firebase
 // replaced the device's token.
 if (shell) {
-  shell.ivrit.addListener("push", () => state.me && refreshInbox());
+  shell.ivrit.addListener("push", () => {
+    if (!state.me) return;
+    refreshInbox();
+    showBroadcasts();
+  });
   shell.ivrit.addListener("opened", ({ id, link }) => {
     if (!state.me) return;
     if (link) openOwnLink(link);
@@ -2520,7 +2614,12 @@ function goBack(canGoBack) {
 // service worker; this only has to show it.
 navigator.serviceWorker?.addEventListener("message", (event) => {
   if (!state.me) return;
-  if (event.data?.type === "push") refreshInbox({ fromServer: false });
+  if (event.data?.type === "push") {
+    refreshInbox({ fromServer: false });
+    showBroadcasts();
+  }
+  // A notification clicked while this page was open: its message.
+  if (event.data?.type === "open") location.hash = `#m/${encodeURIComponent(event.data.id)}`;
 });
 
 addEventListener("hashchange", openFromHash);
@@ -2552,6 +2651,7 @@ async function lookAgain() {
   }
   reconcile();
   refreshInbox();
+  showBroadcasts();
 }
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && backInFront());
 
@@ -2716,9 +2816,6 @@ async function start() {
     toast(t("upgraded"));
   }
   if (state.me.offline) return;
-  // Browsers no longer get notifications (the phone app does): a push
-  // registration left from before is dropped, here and at Communicator.
-  if (!shell && localStorage.getItem("device_id")) communicator.forgetDevice().catch(() => {});
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   await refreshCatalog();
@@ -2750,7 +2847,7 @@ async function start() {
   // A transcript's link (a notification, or a link from transcribe.ivrit.ai).
   if (new URLSearchParams(location.search).has("results")) showView("transcribe");
   reconcile();
-  if (!(await tellNoTurboOnce()) && !(await announceNotifications())) askClips();
+  if (!(await showBroadcasts()) && !(await tellNoTurboOnce()) && !(await announceNotifications())) askClips();
   // The question waits for another visit, but the bar in Messages shows now.
   else loadSettings().then(() => (renderClipsSetting(), saveClips()));
 }

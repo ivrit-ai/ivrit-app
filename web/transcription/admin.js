@@ -31,12 +31,20 @@ export function open(hostApi, showScreen, back) {
 async function load() {
   const { el } = host;
   try {
-    const [caps, files, use] = await Promise.all([
+    const [caps, files, use, sent, sources] = await Promise.all([
       host.server("/admin/quota"),
       host.server("/admin/shared"),
       host.server("/admin/usage").catch(() => null),
+      // Communicator's (its own ADMIN_EMAILS): missing if this admin is not one there.
+      host.communicator("/api/admin/broadcasts").catch(() => null),
+      host.communicator("/api/admin/sources").catch(() => null),
     ]);
-    body.replaceChildren(...(use ? [usage(use)] : []), quotas(caps), sharedFiles(files));
+    body.replaceChildren(
+      ...(use ? [usage(use)] : []),
+      ...(sent && sources ? [broadcasts(sent, sources.sources.filter((x) => x.enabled))] : []),
+      quotas(caps),
+      sharedFiles(files),
+    );
   } catch (err) {
     body.replaceChildren(el("p", { class: "muted", text: serverError(err.data, "adminLoadError") }));
   }
@@ -244,6 +252,100 @@ function kindBars(notifications) {
       bar(n.shown, 1, tr("usageShown")),
       bar(n.tapped, 2, tr("usageTapped")),
     ])),
+  ]);
+}
+
+// ------------------------------------------------------------------ broadcasts
+
+// Links in a broadcast's text, live (as the pop-up shows them: web/app.js).
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]]/g;
+function withLinks(text) {
+  const { el } = host;
+  const nodes = [];
+  let at = 0;
+  for (const match of text.matchAll(URL_IN_TEXT)) {
+    if (match.index > at) nodes.push(document.createTextNode(text.slice(at, match.index)));
+    nodes.push(el("a", { href: match[0], text: match[0], target: "_blank", rel: "noopener noreferrer", dir: "ltr" }));
+    at = match.index + match[0].length;
+  }
+  if (at < text.length) nodes.push(document.createTextNode(text.slice(at)));
+  return nodes;
+}
+
+// A one-time pop-up to everyone with notifications on (browsers and phones), through
+// Communicator, from one of its sources (the ivrit.ai app's, unless chosen otherwise);
+// waiting 14 days for whoever has not opened the app. Links are part of its text. Each
+// one sent, with its text, and how many got it, read it, and clicked a link in it.
+function broadcasts(sent, sources) {
+  const { el } = host;
+  const field = (label, input) => el("label", { class: "tr-field" }, [el("span", { class: "muted", text: label }), input]);
+  const heading = (lang) => el("input", { class: "tr-input", type: "text", required: true, maxlength: "120", dir: lang === "he" ? "rtl" : "ltr" });
+  const text = (lang) => el("textarea", { class: "tr-input", rows: 4, required: true, maxlength: "4000", dir: lang === "he" ? "rtl" : "ltr" });
+  const he = { title: heading("he"), body: text("he") };
+  const en = { title: heading("en"), body: text("en") };
+  const source = el("select", { class: "tr-select" }, sources.map((x) => el("option", { value: x.id, text: x.name })));
+  source.value = (sources.find((x) => x.name === "ivrit.ai") ?? sources[0])?.id ?? "";
+  const send = el("button", { class: "btn primary", type: "submit", text: tr("broadcastSend") });
+  const form = el("form", { class: "stack" }, [
+    field(tr("broadcastFrom"), source),
+    el("h4", { text: tr("broadcastHebrew") }),
+    field(tr("broadcastHeading"), he.title),
+    field(tr("broadcastText"), he.body),
+    el("h4", { text: tr("broadcastEnglish") }),
+    field(tr("broadcastHeading"), en.title),
+    field(tr("broadcastText"), en.body),
+    el("div", { class: "row" }, [send]),
+  ]);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const message = {
+      source_id: source.value,
+      he: { title: he.title.value.trim(), body: he.body.value.trim() },
+      en: { title: en.title.value.trim(), body: en.body.value.trim() },
+    };
+    send.disabled = true;
+    try {
+      const reach = await host.communicator("/api/admin/broadcasts", { method: "POST", body: { ...message, dry_run: true } });
+      if (!reach.recipients) return host.toast(tr("broadcastNobody"));
+      if (!(await host.ask(tr("broadcastConfirm", { recipients: count(reach.recipients), devices: count(reach.devices) }), { ok: tr("broadcastSend") }))) return;
+      const done = await host.communicator("/api/admin/broadcasts", { method: "POST", body: message });
+      host.toast(tr("broadcastSent", { recipients: count(done.recipients) }));
+      await load();
+    } catch (err) {
+      host.toast(serverError(err.data, "adminActionError"));
+    } finally {
+      send.disabled = false;
+    }
+  });
+  const bar = (value, whole, k, name) => el("div", { class: "tr-bar-row wide" }, [
+    el("div", { class: "tr-bar-track" }, [el("div", { class: `tr-bar s${k}`, style: `width:${whole ? Math.max((100 * value) / whole, value ? 1 : 0) : 0}%`, title: `${name}: ${count(value)}` })]),
+    el("span", { class: "num", text: `${count(value)} · ${percent(value, whole)}` }),
+  ]);
+  return el("section", { class: "card stack tr-usage" }, [
+    el("h3", { text: tr("broadcastTitle") }),
+    el("p", { class: "muted", text: tr("broadcastHint") }),
+    form,
+    el("h4", { text: tr("broadcastSentList") }),
+    sent.length
+      ? el("div", { class: "stack tr-usage-card" }, [
+          el("div", { class: "tr-legend" }, [
+            el("span", {}, [el("i", { class: "box s1" }), document.createTextNode(tr("broadcastReceived"))]),
+            el("span", {}, [el("i", { class: "box s2" }), document.createTextNode(tr("broadcastRead"))]),
+            el("span", {}, [el("i", { class: "box s3" }), document.createTextNode(tr("broadcastClicked"))]),
+          ]),
+          ...sent.map((b) => el("div", { class: "tr-kind" }, [
+            el("div", { class: "row spread" }, [
+              el("b", { dir: "auto", text: b.he.title }),
+              el("span", { class: "muted", text: tr("broadcastRecipients", { n: count(b.recipients) }) }),
+            ]),
+            el("div", { class: "sub muted", dir: "auto", text: [when(Date.parse(b.created_at) / 1000), b.created_by].join(" · ") }),
+            el("p", { class: "tr-broadcast-text", dir: "auto" }, withLinks(b.he.body)),
+            bar(b.received, b.recipients, 1, tr("broadcastReceived")),
+            bar(b.read, b.recipients, 2, tr("broadcastRead")),
+            bar(b.clicked ?? 0, b.recipients, 3, tr("broadcastClicked")),
+          ])),
+        ])
+      : el("p", { class: "muted", text: tr("broadcastNone") }),
   ]);
 }
 

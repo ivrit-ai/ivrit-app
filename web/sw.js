@@ -1,7 +1,9 @@
-// The page, its code and styles, kept for when there is no network. Nothing
-// else: no push (notifications come through the phone app), no share target
-// (the site is not installed as an app).
-const SHELL = "shell-v5";
+// The page, its code and styles, kept for when there is no network, and
+// Communicator's messages pushed to this browser (client/push.js). No share target:
+// the site is not installed as an app.
+importScripts("/config.js", "/client/store.js", "/client/push.js");
+
+const SHELL = "shell-v6";
 const SHELL_FILES = [
   "/",
   "/app.js",
@@ -9,6 +11,7 @@ const SHELL_FILES = [
   "/config.js",
   "/client/store.js",
   "/client/communicator.js",
+  "/client/push.js",
   "/styles.css",
   "/theme.css",
   "/theme.js",
@@ -42,9 +45,6 @@ self.addEventListener("activate", (event) => {
       // model in the browser (turbo-web-…, 900 MB: web/turbo/worker.mjs).
       const keep = (n) => n === SHELL || n === "whisper-gpu-weights" || n.startsWith("zipformer2-he-") || n.startsWith("turbo-web-");
       await Promise.all(names.filter((n) => !keep(n)).map((n) => caches.delete(n)));
-      // A browser push subscription left from before: notifications no longer come
-      // this way (the page also removes the device at Communicator).
-      await (await self.registration.pushManager?.getSubscription())?.unsubscribe().catch(() => {});
       await self.clients.claim();
     })()
   );
@@ -91,3 +91,14 @@ self.addEventListener("fetch", (event) => {
     })()
   );
 });
+
+// The few strings the worker itself shows, when no window is open to ask.
+const STRINGS = {
+  en: { new: (n) => `${n} new messages`, open: "Open ivrit.ai to read them." },
+  he: { new: (n) => `${n} הודעות חדשות`, open: "פתחו את ivrit.ai כדי לקרוא." },
+  yi: { new: (n) => `${n} נײַע אָנזאָגן`, open: "עפֿנט ivrit.ai כּדי זיי צו לייענען." },
+};
+
+// Showing, storing, acking and opening pushed messages: Communicator's
+// client, pointed at Communicator's server.
+self.installCommunicatorPush({ apiBase: self.IVRIT_CONFIG.communicator, appName: "ivrit.ai", strings: STRINGS });
