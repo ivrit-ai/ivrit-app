@@ -83,6 +83,11 @@ public class IvritNativePlugin extends Plugin {
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
         if (intent == null) return;
+        String notification = intent.getStringExtra(Usage.EXTRA_NOTIFICATION);
+        if (notification != null) {
+            intent.removeExtra(Usage.EXTRA_NOTIFICATION);
+            Usage.record(getContext(), Usage.TAPPED, notification);
+        }
         String id = intent.getStringExtra(Notifications.EXTRA_MESSAGE);
         if (id != null) {
             intent.removeExtra(Notifications.EXTRA_MESSAGE);
@@ -141,7 +146,7 @@ public class IvritNativePlugin extends Plugin {
 
     private JSArray features() {
         JSArray features = new JSArray();
-        features.put("watchFolders").put("localTranscription").put("appSettings").put("saveFiles").put("shareText").put("integrity");
+        features.put("watchFolders").put("localTranscription").put("appSettings").put("saveFiles").put("shareText").put("integrity").put("usage");
         if (LocalModel.bundled(getContext())) features.put("bundledModel");
         // The benchmark on any phone that can run Turbo; its settings where it transcribes recordings.
         if (Turbo.supported(getContext())) features.put("benchmark");
@@ -310,6 +315,15 @@ public class IvritNativePlugin extends Plugin {
             PrepareWorker.schedule(getContext());
         }
         call.resolve();
+    }
+
+    /**
+     * This install's usage id (Usage.settle): the one the page counted opens under before
+     * this build counted them itself ({install}), or a new one. {install}.
+     */
+    @PluginMethod
+    public void usage(PluginCall call) {
+        call.resolve(new JSObject().put("install", Usage.settle(getContext(), call.getString("install"))));
     }
 
     /** The message a notification tap opened the app on, once. */

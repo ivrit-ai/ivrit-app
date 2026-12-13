@@ -91,6 +91,7 @@ import media_store
 import app_site
 import bench
 import shared_files
+import usage
 
 # Parse CLI arguments for configuration
 parser = argparse.ArgumentParser(description='Transcription service with rate limiting')
@@ -5595,6 +5596,7 @@ async def prune_stats_history():
         int(now - JOB_EVENT_RETENTION_DAYS * 86400),
         int(now - QUEUE_SAMPLE_RETENTION_DAYS * 86400),
     )
+    await usage.prune(db)
 
 
 async def credit_loop():
@@ -6149,6 +6151,7 @@ if APP_SITE:
 # Last: the app's pages answer whatever path no route above claims.
 if APP_SITE:
     shared_files.install(app, db, app_user, WeeklyQuota())
+    usage.install(app, db, app_user, usage.mirror_to(ph))
     app_site.install_routes(app, GOOGLE_CLIENT_ID)
     bench.install(app, db)
     app_site.mount_pages(app)

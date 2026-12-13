@@ -430,6 +430,44 @@ async function announceNotifications() {
   return true;
 }
 
+// The Android app's opens (server/usage.py), counted here for builds that do not count
+// them themselves: from "usage" in their features on, the app counts its opens and
+// notifications natively (Usage.java) and sends them on its own. An open is a start,
+// or a return after half an hour away; a shorter one is the same visit.
+const VISIT_GAP_MS = 30 * 60 * 1000;
+async function countOpens() {
+  if (!shell || nativeStatus?.platform !== "android") return;
+  let install;
+  try {
+    install = localStorage.getItem("usage_install");
+  } catch {
+    return;
+  }
+  // The app counts for itself, under the id this page counted under, if it did.
+  if (nativeStatus.features?.includes("usage")) return shell.ivrit.usage({ install: install ?? undefined }).catch(() => {});
+  install ??= crypto.randomUUID();
+  try {
+    localStorage.setItem("usage_install", install);
+  } catch {
+    return;
+  }
+  const info = await withTimeout(shell.app.getInfo().catch(() => null), 2000, null);
+  const version = info ? `${info.version} (${info.build})` : null;
+  const opened = () => fetch("/usage", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ install, platform: "android", version, events: [{ kind: "open", at: Date.now() }] }),
+  }).catch(() => {});
+  let away = null;
+  shell.app.addListener("pause", () => (away = Date.now()));
+  shell.app.addListener("resume", () => {
+    if (away !== null && Date.now() - away >= VISIT_GAP_MS) opened();
+    away = null;
+  });
+  opened();
+}
+
 // ---------------------------------------------------------------- notification trouble
 
 function platform() {
@@ -2633,6 +2671,7 @@ async function start() {
   // now, while the account and the inbox load.
   if (session) transcribeApi.prefetch();
   await notifyKnown;
+  countOpens();
   if (!session) return showSignedOut();
   try {
     state.me = await api("/api/me");

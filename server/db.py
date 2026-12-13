@@ -316,6 +316,13 @@ class Database:
             )
         for table in ("quota_caps", "pseudonyms"):
             await self.execute(f"DELETE FROM {table} WHERE email = ?", user_email)
+        # Its app usage, and what its installs recorded while signed out.
+        await self.execute(
+            "DELETE FROM usage_events WHERE user_email = ? OR (user_email IS NULL AND install_id IN "
+            "(SELECT install_id FROM usage_events WHERE user_email = ?))",
+            user_email,
+            user_email,
+        )
 
     # ---- quota caps that admins set (the bucket itself is the hub's, or quota_buckets) ----
 
@@ -579,3 +586,84 @@ class Database:
     async def prune_history(self, job_events_before: int, queue_samples_before: int):
         await self.execute("DELETE FROM job_events WHERE ts < ?", job_events_before)
         await self.execute("DELETE FROM queue_samples WHERE bucket_ts < ?", queue_samples_before)
+
+    # ---- the Android app's usage (usage.py) ----
+
+    async def add_usage_events(self, rows: list):
+        """rows: (at, day, kind, notification, platform, app_version, install_id, user_email)."""
+        if not rows:
+            return
+        await self.execute(
+            "INSERT INTO usage_events (at, day, kind, notification, platform, app_version, install_id, user_email) "
+            "VALUES " + ", ".join(["(?, ?, ?, ?, ?, ?, ?, ?)"] * len(rows)),
+            *[value for row in rows for value in row],
+        )
+
+    async def usage_since(self, since_day: str) -> dict:
+        """From that day on: the installs and accounts seen, and the opens."""
+        return await self.fetchrow(
+            "SELECT COUNT(DISTINCT install_id) AS installs, COUNT(DISTINCT user_email) AS accounts, "
+            "SUM(CASE WHEN kind = 'open' THEN 1 ELSE 0 END) AS opens FROM usage_events WHERE day >= ?",
+            since_day,
+        )
+
+    async def usage_days(self, since_day: str) -> list:
+        """Each day from that one on, kept in full: its installs and accounts, opens, and
+        notifications shown and tapped."""
+        return await self.fetch(
+            "SELECT day, COUNT(DISTINCT install_id) AS installs, COUNT(DISTINCT user_email) AS accounts, "
+            "SUM(CASE WHEN kind = 'open' THEN 1 ELSE 0 END) AS opens, "
+            "SUM(CASE WHEN kind = 'notification_shown' THEN 1 ELSE 0 END) AS shown, "
+            "SUM(CASE WHEN kind = 'notification_tapped' THEN 1 ELSE 0 END) AS tapped "
+            "FROM usage_events WHERE day >= ? GROUP BY day ORDER BY day",
+            since_day,
+        )
+
+    async def usage_rolled_up_days(self, since_day: str) -> list:
+        """The same, for days whose events are gone (usage_daily)."""
+        return await self.fetch(
+            "SELECT day, "
+            "SUM(CASE WHEN kind = '*' THEN installs ELSE 0 END) AS installs, "
+            "SUM(CASE WHEN kind = '*' THEN accounts ELSE 0 END) AS accounts, "
+            "SUM(CASE WHEN kind = 'open' THEN events ELSE 0 END) AS opens, "
+            "SUM(CASE WHEN kind = 'notification_shown' THEN events ELSE 0 END) AS shown, "
+            "SUM(CASE WHEN kind = 'notification_tapped' THEN events ELSE 0 END) AS tapped "
+            "FROM usage_daily WHERE day >= ? GROUP BY day ORDER BY day",
+            since_day,
+        )
+
+    async def usage_notifications(self, since_day: str) -> list:
+        """From that day on, for each kind of notification: how many were shown, and tapped."""
+        return await self.fetch(
+            "SELECT notification, "
+            "SUM(CASE WHEN kind = 'notification_shown' THEN 1 ELSE 0 END) AS shown, "
+            "SUM(CASE WHEN kind = 'notification_tapped' THEN 1 ELSE 0 END) AS tapped "
+            "FROM usage_events WHERE day >= ? AND kind IN ('notification_shown', 'notification_tapped') "
+            "GROUP BY notification ORDER BY 2 DESC",
+            since_day,
+        )
+
+    async def usage_first_day(self):
+        row = await self.fetchrow(
+            "SELECT MIN(day) AS day FROM (SELECT day FROM usage_events UNION ALL SELECT day FROM usage_daily) AS days"
+        )
+        return row["day"] if row else None
+
+    async def roll_up_usage(self, before_day: str):
+        """Days before that one become totals (usage_daily), and their events are deleted.
+        A day already rolled up is left as it is, so a run cut short is run again."""
+        await self.execute(
+            "INSERT INTO usage_daily (day, kind, notification, events, installs, accounts) "
+            "SELECT day, kind, COALESCE(notification, ''), COUNT(*), COUNT(DISTINCT install_id), "
+            "COUNT(DISTINCT user_email) FROM usage_events WHERE day < ? GROUP BY day, kind, COALESCE(notification, '') "
+            "ON CONFLICT (day, kind, notification) DO NOTHING",
+            before_day,
+        )
+        await self.execute(
+            "INSERT INTO usage_daily (day, kind, notification, events, installs, accounts) "
+            "SELECT day, '*', '', COUNT(*), COUNT(DISTINCT install_id), COUNT(DISTINCT user_email) "
+            "FROM usage_events WHERE day < ? GROUP BY day "
+            "ON CONFLICT (day, kind, notification) DO NOTHING",
+            before_day,
+        )
+        await self.execute("DELETE FROM usage_events WHERE day < ?", before_day)
