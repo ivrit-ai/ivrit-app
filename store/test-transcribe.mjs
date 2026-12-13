@@ -440,14 +440,14 @@ try {
   await page.click("#tabs button[data-view='live']");
   check("...it carries on while another tab is open, its tab marked", dotShown === 1
     && (await page.locator("#tr-live .tr-live-controls button:has-text('השהיה')").count()) === 1);
-  await page.click("#tr-live .tr-live-controls button:has-text('השהיה')");
+  await page.click("#tr-live .tr-live-controls button:has-text('השהיה')", { timeout: 10000 }).catch(() => null); // a slow live run fails its checks, not the run
   const pausedAt = await page.locator("#tr-live .tr-timer").textContent();
   await page.waitForTimeout(2500);
   const stillAt = await page.locator("#tr-live .tr-timer").textContent();
   check("...pausing stops the clock", pausedAt === stillAt && (await page.locator("#tr-live .tr-live-status").textContent()) === "מושהה", `${pausedAt} ${stillAt}`);
-  await page.click("#tr-live .tr-live-controls button:has-text('המשך')");
+  await page.click("#tr-live .tr-live-controls button:has-text('המשך')", { timeout: 10000 }).catch(() => null); // a slow live run fails its checks, not the run
   await page.waitForTimeout(2000);
-  await page.click("#tr-live .tr-live-controls button:has-text('סיום')");
+  await page.click("#tr-live .tr-live-controls button:has-text('סיום')", { timeout: 10000 }).catch(() => null); // a slow live run fails its checks, not the run
   const saveLive = await page.waitForSelector("#tr-live .tr-live-save button.primary", { timeout: 30000 }).catch(() => null);
   check("...finishing offers to save it, in My files or on this device", Boolean(saveLive)
     && (await page.locator("#tr-live .tr-live-save select").count()) === 1
@@ -597,7 +597,7 @@ try {
   const guestHeard = await guestPage.waitForSelector("#tr-live .tr-live-text p:has-text('בפרק')", { timeout: 60000 }).catch(() => null);
   check("live transcription works without signing in", Boolean(guestHeard));
   await guestPage.waitForTimeout(1500);
-  await guestPage.click("#tr-live .tr-live-controls button:has-text('סיום')");
+  await guestPage.click("#tr-live .tr-live-controls button:has-text('סיום')", { timeout: 10000 }).catch(() => null); // a slow live run fails its checks, not the run
   await guestPage.waitForSelector("#tr-live .tr-live-save button.primary:has-text('שמירה בקבצים שלי')", { timeout: 30000 }).catch(() => null);
   const [guestDownload] = await Promise.all([
     guestPage.waitForEvent("download", { timeout: 10000 }).catch(() => null),
@@ -727,6 +727,7 @@ try {
         addListener: on("IvritNative"),
       },
       SystemBars: { setStyle: async ({ style }) => void (fake.bars = style) },
+      Browser: { open: async ({ url }) => void (fake.browsed = url) },
       App: {
         getInfo: async () => ({ version: "1.0", build: "999" }),
         getLaunchUrl: async () => ({}),
@@ -801,17 +802,17 @@ try {
     links: [...document.querySelectorAll("#broadcast a")].map((a) => [a.textContent, a.getAttribute("href"), a.target]),
   }));
   check("an admins' broadcast pops up in the app, the link in its text live",
-    broadcast.status < 300 && Boolean(popped) && shown.title === "עדכון חשוב" && shown.links.length === 1
+    broadcast.status < 300 && Boolean(popped) && ["עדכון חשוב", "Big news"].includes(shown.title) && shown.links.length === 1
     && shown.links.some(([text, href, target]) => href === "https://www.ivrit.ai/news" && text === href && target === "_blank"),
     JSON.stringify([broadcast.status, broadcast.json, shown]));
   await app.screenshot({ path: path.join(OUT, "bt-phone-broadcast.png") });
-  // The link opens elsewhere (a new tab here, the phone's browser in the app).
-  const [opened] = await Promise.all([phone.waitForEvent("page", { timeout: 5000 }).catch(() => null), app.click("#broadcast a").catch(() => null)]);
-  await opened?.close();
+  // The link opens in the phone's browser (Capacitor's Browser), not in the app.
+  await app.click("#broadcast a").catch(() => null);
   await app.waitForTimeout(800);
   const afterClick = (await comm.call("GET", "/api/admin/broadcasts", { cookie: admin.cookie })).json?.[0];
-  check("...a click on it is counted, and the pop-up stays until closed",
-    afterClick?.clicked === 1 && (await app.locator("#broadcast[open]").count()) === 1, JSON.stringify(afterClick));
+  check("...a click on it opens the phone's browser and is counted, and the pop-up stays until closed",
+    (await fake(() => window.__fake.browsed)) === "https://www.ivrit.ai/news"
+    && afterClick?.clicked === 1 && (await app.locator("#broadcast[open]").count()) === 1, JSON.stringify([afterClick, await fake(() => window.__fake.browsed)]));
   await app.click("#broadcast button[value='ok']").catch(() => null);
   await app.waitForTimeout(1200);
   const counted = (await comm.call("GET", "/api/admin/broadcasts", { cookie: admin.cookie })).json?.[0];
@@ -820,6 +821,27 @@ try {
   await app.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await app.waitForTimeout(1500);
   check("...and it does not pop up again", !(await app.locator("#broadcast[open]").count()));
+  // Its message in the inbox: the link in its text live there too; tapping its
+  // notification shows the pop-up again, read or not.
+  await app.click("#tabs button[data-view='inbox']");
+  // Its push, as the phone tells the page: the inbox syncs.
+  await app.evaluate(() => window.__fake.fire("IvritNative", "push", {}));
+  await app.waitForTimeout(1500);
+  const inInbox = await app.evaluate((title) => {
+    // In the language its pop-up was in (the account's, when it was sent).
+    const node = [...document.querySelectorAll(".msg")].find((m) => m.querySelector(".msg-title")?.textContent === title);
+    return {
+      id: node?.id?.replace(/^m-/, ""),
+      links: [...(node?.querySelectorAll(".msg-body a") ?? [])].map((a) => a.getAttribute("href")),
+      view: document.querySelector("#tabs button.active")?.dataset.view,
+      titles: [...document.querySelectorAll(".msg .msg-title")].map((t) => t.textContent).slice(0, 8),
+    };
+  }, shown.title);
+  check("...in the inbox, the link in its text is live", inInbox.links.includes("https://www.ivrit.ai/news"), JSON.stringify(inInbox));
+  await app.evaluate((id) => window.__fake.fire("IvritNative", "opened", { id }), inInbox.id);
+  const tapped = await app.waitForSelector("#broadcast[open]", { timeout: 8000 }).catch(() => null);
+  check("...and tapping its notification shows its pop-up again, in the same language", Boolean(tapped) && (await app.locator("#broadcast-title").textContent()) === shown.title);
+  await app.click("#broadcast button[value='ok']").catch(() => null);
 
   await app.evaluate(() => (window.__fake.status = { ...window.__fake.status, popup: false, importance: 3 }));
   await app.click("#tabs button[data-view='settings']");
