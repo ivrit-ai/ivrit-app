@@ -135,12 +135,12 @@ own on the edges' idle time) was simplified after review into decisions 9-11.
 
 ## Flows
 
-- **Sharing an upload:** the upload sheet's "Share with ivrit.ai" switch, the
-  rights confirmed → upload, transcode, audio to the bucket, queued at the hub
-  as any file, the row and its code → "Shared by me" lists it, with a copy-link
-  button once ready.
 - **Sharing a transcript one has:** its screen → Share → the rights confirmed →
-  its link, to copy. Afterwards the screen offers "Copy link" instead.
+  its link, to copy. Afterwards the screen offers "Copy link" instead. This is
+  the only way in: nothing in Settings, and the upload sheet no longer offers a
+  switch (2026-12-13), so a file is shared only once its transcript is there to
+  see. The server still takes `shared` uploads (`/upload`, `/upload/precheck`);
+  the app no longer sends them.
 - **Volunteer corrects:** the link → sign in if needed → the license, once → the
   transcript and its audio → edit → save (merged with others' if they saved
   meanwhile; asked only about the same sentences).

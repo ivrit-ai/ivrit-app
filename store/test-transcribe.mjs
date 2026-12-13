@@ -88,8 +88,9 @@ try {
   const sheet = await page.waitForSelector("#sheet[open] .tr-new", { timeout: 5000 }).catch(() => null);
   check("choosing a file opens the app's sheet, with the language and keeping the audio", Boolean(sheet)
     && (await page.locator("#sheet .tr-select").inputValue()) === "he");
-  check("...and, for Hebrew, where to transcribe: the servers by default, or this device", (await page.locator("#sheet .tr-where button").count()) === 2
-    && (await page.locator("#sheet .tr-where button[aria-pressed='true']").textContent()).includes("בשרתים"));
+  check("...not where to transcribe (Settings' choice), nor sharing with ivrit.ai (a transcript's own screen, once made)",
+    (await page.locator("#sheet .tr-where").count()) === 0 && !(await page.locator("#sheet .tr-new").innerText()).includes("לשתף")
+    && !(await page.locator("#sheet .tr-new").innerText()).includes("יתומלל במכשיר הזה"));
   await shot("2-sheet");
   await page.click("#sheet .tr-new button[type=submit]");
   const onItsWay = await page.waitForSelector("#tr-feed .tr-file .tag.accent, #tr-feed .tr-file .tag", { timeout: 10000 }).catch(() => null);
@@ -300,6 +301,23 @@ try {
   await page.click("#tabs button[data-view='settings']");
   await page.waitForSelector("#transcribe-settings-box form", { timeout: 10000 }).catch(() => null);
   check("Settings holds transcribing's settings (the user's own RunPod key)", (await page.locator("#transcribe-settings-box input[type=password]").count()) === 1);
+  check("...and where to transcribe: the servers by default, or this device", (await page.locator("#transcribe-settings-box .tr-where button").count()) === 2
+    && (await page.locator("#transcribe-settings-box .tr-where button[aria-pressed='true']").textContent()).includes("בשרתים"));
+  check("...but not sharing with ivrit.ai", !(await page.locator("#transcribe-settings-box").textContent()).includes("לשתף"));
+  await page.click("#transcribe-settings-box .tr-where button:not([aria-pressed='true'])");
+  check("...this device, once chosen, is remembered", (await page.evaluate(() => localStorage.getItem("tr_where"))) === "device"
+    && (await page.locator("#transcribe-settings-box .tr-where button[aria-pressed='true']").textContent()).includes("במכשיר הזה"));
+  await page.click("#tabs button[data-view='transcribe']");
+  await page.waitForSelector("#tr-list:not([hidden])", { timeout: 10000 }).catch(() => null);
+  await page.setInputFiles("#tr-input", SAMPLE);
+  await page.waitForSelector("#sheet[open] .tr-new", { timeout: 5000 }).catch(() => null);
+  check("...and the sheet then says a Hebrew file is transcribed here", (await page.locator("#sheet .tr-new").innerText()).includes("יתומלל במכשיר הזה"));
+  await shot("2b-sheet-here");
+  await page.click("#sheet-close");
+  await page.evaluate(() => localStorage.setItem("tr_where", "server"));
+  await page.click("#tabs button[data-view='settings']");
+  await page.waitForSelector("#transcribe-settings-box form", { timeout: 10000 }).catch(() => null);
+  await shot("2c-settings-where");
   const webApp = await page.evaluate(() => ({
     manifest: document.querySelectorAll("link[rel=manifest]").length,
     hints: document.querySelectorAll("#install-hint, #ios-hint, #notify-banner:not([hidden])").length,

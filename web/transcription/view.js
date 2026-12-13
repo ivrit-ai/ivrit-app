@@ -777,8 +777,6 @@ export function chooseFiles(files) {
 
 async function openNewSheet() {
   const { el, icon } = host;
-  // Whether this server offers sharing with ivrit.ai (asked once).
-  const shareChoice = Boolean(await shared.whoami());
   // On the user's devices only: the on-device model speaks Hebrew alone.
   const onDevice = Boolean(boot?.localOnly);
   const languages = onDevice
@@ -826,42 +824,14 @@ async function openNewSheet() {
   const more = batchLimit() > 1
     ? el("button", { class: "btn quiet small", type: "button", onclick: () => $("tr-input").click() }, [icon("plus"), el("span", { text: tr("addFiles") })])
     : null;
-  // Where, for Hebrew: ivrit.ai's servers (with speakers) or this device (no
-  // speakers, nothing uploaded to be transcribed). Not asked when the user chose
-  // their devices only.
-  let where = localStorage.getItem("tr_where") === "device" ? "device" : "server";
-  const whereBox = el("div", { class: "tr-field" });
-  const drawWhere = () => {
-    const show = !onDevice && canTranscribeHere(select.value);
-    whereBox.hidden = !show;
-    if (!show) return;
-    const option = (value, label, sub) => el("button", {
-      class: "tr-choice-row", type: "button", "aria-pressed": String(where === value),
-      onclick: () => {
-        where = value;
-        drawWhere();
-      },
-    }, [el("span", { text: label }), el("span", { class: "sub", text: sub })]);
-    whereBox.replaceChildren(
-      el("span", { class: "muted", text: tr("whereTitle") }),
-      el("div", { class: "seg wide tr-where", role: "group" }, [
-        option("server", tr("whereServer"), tr("whereServerSub")),
-        option("device", tr("whereDevice"), tr(speakersHere() ? "whereDeviceSubSpeakers" : "whereDeviceSub")),
-      ]),
-    );
-  };
+  // Where is Settings' choice (settings.js), not asked here: ivrit.ai's servers, or
+  // this device for Hebrew when the user chose it (or their devices only), which the
+  // sheet says.
+  const here = () => onDevice || (localStorage.getItem("tr_where") === "device" && canTranscribeHere(select.value));
+  const hereNote = el("p", { class: "muted", text: tr(speakersHere() ? "localOnlyHintSpeakers" : "localOnlyHint") });
+  const drawWhere = () => (hereNote.hidden = !here());
   select.addEventListener("change", drawWhere);
   drawWhere();
-  // Files sent to the server may be shared with ivrit.ai instead: then there is no
-  // folder, no device, and the audio is always kept. (On the device, a transcript is
-  // shared from its own screen once made.)
-  const sharing = shareChoice && !boot?.device && !onDevice
-    ? shared.uploadChoice((on) => {
-      for (const node of [folderRow, keepRow]) if (node) node.hidden = on;
-      if (!on) drawWhere();
-      else whereBox.hidden = true;
-    })
-    : null;
   const go = el("button", { class: "btn primary large", type: "submit", text: tr("transcribe") });
   const folderRow = tree?.folders.length ? el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("saveTo") }), destination]) : null;
   const keepRow = el("label", { class: "tr-check" }, [keep, el("span", {}, [
@@ -872,28 +842,19 @@ async function openNewSheet() {
     list,
     more,
     el("label", { class: "tr-field" }, [el("span", { class: "muted", text: tr("transcribeLanguage") }), select]),
-    onDevice ? el("p", { class: "muted", text: tr(speakersHere() ? "localOnlyHintSpeakers" : "localOnlyHint") }) : whereBox,
-    sharing?.node,
+    hereNote,
     folderRow,
     keepRow,
     go,
   ]);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (sharing?.shared()) {
-      const files = chosen;
-      chosen = [];
-      host.sheet.close();
-      return send(files, { language: select.value, saveAudio: true, folder: null, where: "server", shared: true, rightsConfirmed: sharing.rightsConfirmed() });
-    }
     localStorage.setItem("tr_language", select.value);
     localStorage.setItem("tr_save_audio", String(keep.checked));
-    const here = !whereBox.hidden && where === "device";
-    if (!whereBox.hidden) localStorage.setItem("tr_where", where);
     const files = chosen;
     chosen = [];
     host.sheet.close();
-    send(files, { language: select.value, saveAudio: keep.checked, folder: destination.value || null, where: here ? "device" : "server" });
+    send(files, { language: select.value, saveAudio: keep.checked, folder: destination.value || null, where: here() ? "device" : "server" });
   });
   host.sheet.open(tr("newTitle"), form, () => {
     chosen = [];
@@ -912,7 +873,6 @@ async function send(files, options) {
   else showList(folder);
   let queued = 0;
   let saved = 0;
-  let sharedQueued = 0;
   // On this device: when the user chose it for good, or for the rest of this
   // batch once the free time ran out.
   let onDevice = Boolean(boot?.localOnly) || options.where === "device";
@@ -927,13 +887,12 @@ async function send(files, options) {
     pending.set(id, { name: file.name, size: file.size, stage: "uploading", percent: 0, folder: options.folder });
     draw();
     try {
-      await api.precheck({ size: file.size, language: options.language, saveAudio: options.saveAudio, shared: options.shared, rightsConfirmed: options.rightsConfirmed });
-      const answer = await api.upload(file, options, ({ stage, percent }) => {
+      await api.precheck({ size: file.size, language: options.language, saveAudio: options.saveAudio });
+      await api.upload(file, options, ({ stage, percent }) => {
         pending.set(id, { name: file.name, size: file.size, stage, percent, folder: options.folder });
         draw();
       });
-      if (answer?.shared_code) sharedQueued++;
-      else queued++;
+      queued++;
       recorder.sent(file);
     } catch (err) {
       pending.delete(id);
@@ -957,11 +916,6 @@ async function send(files, options) {
   }
   if (queued) host.toast(queued > 1 ? tr("batchQueued", { count: queued }) : tr("fileQueued"));
   if (saved) host.toast(tr("localSaved"));
-  // Shared files are not in My files: where their links are.
-  if (sharedQueued) {
-    host.toast(tr("sharedQueued"));
-    shared.openMine();
-  }
   // Something to be told about when it is done: the app may ask about notifications.
   if (queued || saved) host.sent?.();
   renderQuota();
