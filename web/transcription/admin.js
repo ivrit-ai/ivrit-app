@@ -1,53 +1,93 @@
-// The admins' page (#admin) (server/shared_files.py): the Android app's usage
-// (server/usage.py: people and opens over a day, a week, a month and more, day by day,
-// and which notifications are tapped); weekly quota caps raised for
-// someone (a person looked up, their cap set or put back to everyone's); every shared
-// file, with its link, where it came from, its state and who saved it last; turning a
-// link off or on, replacing a leaked one; and exporting files to the export bucket -
-// those ticked, those pasted from the campaign's sheet (links, codes or ids), or all. Admins are named by the server's ADMIN_EMAILS.
+// The admins' panel (#admin/<section>), a sidebar of sections:
+// - usage: the Android app's (server/usage.py): people and opens over a day, a week, a
+//   month and more, day by day, and which notifications are tapped;
+// - messages: one-time pop-ups to everyone (Communicator's broadcasts), a test to
+//   oneself first, and each one sent with its own history (#admin/messages/<id>);
+// - quotas: weekly quota caps raised for someone (a person looked up, their cap set or
+//   put back to everyone's);
+// - shared: every shared file (server/shared_files.py), with its link, where it came
+//   from, its state and who saved it last; turning a link off or on, replacing a
+//   leaked one; and exporting files to the export bucket - those ticked, those pasted
+//   from the campaign's sheet (links, codes or ids), or all.
+// Admins are named by the server's ADMIN_EMAILS (and, for messages, Communicator's).
 
 import { serverError, tr } from "./strings.js";
 import { copyLink } from "./shared.js";
 import { clock } from "./transcript.js";
 
 let host = null;
+let screen = null; // the panel, while shown
+let nav = null;
 let body = null;
+let path = "";
 
 const day = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
 const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
-export function open(hostApi, showScreen, back) {
+const SECTIONS = ["usage", "messages", "quotas", "shared"];
+
+// path: what follows #admin/ ("", "usage", "messages/<id>"...). The panel stays as it
+// is from one section to another; only its body changes.
+export function open(hostApi, showScreen, back, at) {
   host = hostApi;
   const { el, icon } = host;
-  body = el("div", { class: "stack" }, [el("p", { class: "muted", text: tr("loadingFile") })]);
-  showScreen(el("div", { class: "tr-reader tr-admin", id: "tr-reader" }, [
-    el("button", { class: "btn quiet small tr-back", type: "button", onclick: back }, [icon("back"), el("span", { text: tr("back") })]),
-    el("h2", { class: "title", text: tr("adminTitle") }),
-    body,
-  ]));
+  path = at;
+  if (!screen?.isConnected) {
+    nav = el("nav", { class: "tr-admin-nav", "aria-label": tr("adminTitle") }, SECTIONS.map((section) =>
+      el("a", { href: `#admin/${section}`, "data-section": section, text: tr(`adminNav_${section}`) })));
+    body = el("div", { class: "stack tr-admin-body" });
+    screen = el("div", { class: "tr-reader tr-admin", id: "tr-reader" }, [
+      el("button", { class: "btn quiet small tr-back", type: "button", onclick: back }, [icon("back"), el("span", { text: tr("back") })]),
+      el("h2", { class: "title", text: tr("adminTitle") }),
+      el("div", { class: "tr-admin-panel" }, [nav, body]),
+    ]);
+    showScreen(screen);
+  }
   load();
 }
 
+// The section the address names (the first, by default), drawn from its own answers.
 async function load() {
   const { el } = host;
-  try {
-    const [caps, files, use, sent, sources] = await Promise.all([
-      host.server("/admin/quota"),
-      host.server("/admin/shared"),
-      host.server("/admin/usage").catch(() => null),
-      // Communicator's (its own ADMIN_EMAILS): missing if this admin is not one there.
-      host.communicator("/api/admin/broadcasts").catch(() => null),
-      host.communicator("/api/admin/sources").catch(() => null),
-    ]);
-    body.replaceChildren(
-      ...(use ? [usage(use)] : []),
-      ...(sent && sources ? [broadcasts(sent, sources.sources.filter((x) => x.enabled))] : []),
-      quotas(caps),
-      sharedFiles(files),
-    );
-  } catch (err) {
-    body.replaceChildren(el("p", { class: "muted", text: serverError(err.data, "adminLoadError") }));
+  const [section, id] = path.split("/");
+  const current = SECTIONS.includes(section) ? section : SECTIONS[0];
+  for (const link of nav.children) {
+    if (link.dataset.section === current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   }
+  const shown = path;
+  body.classList.add("loading");
+  try {
+    const node = await draw(current, id);
+    if (path !== shown) return; // another section was chosen meanwhile
+    body.replaceChildren(node);
+  } catch (err) {
+    if (path === shown) body.replaceChildren(el("p", { class: "muted", text: serverError(err.data, "adminLoadError") }));
+  } finally {
+    if (path === shown) body.classList.remove("loading");
+  }
+}
+
+async function draw(section, id) {
+  const { el } = host;
+  if (section === "usage") return usage(await host.server("/admin/usage"));
+  if (section === "quotas") return quotas(await host.server("/admin/quota"));
+  if (section === "shared") return sharedFiles(await host.server("/admin/shared"));
+  // Messages are Communicator's, which has its own ADMIN_EMAILS.
+  const refused = (err) => {
+    if (err?.status === 401 || err?.status === 403) return null;
+    throw err;
+  };
+  if (id) {
+    const one = await host.communicator(`/api/admin/broadcasts/${encodeURIComponent(id)}`).catch(refused);
+    return one ? broadcastHistory(one) : el("p", { class: "muted", text: tr("adminNotCommunicatorAdmin") });
+  }
+  const [sent, sources] = await Promise.all([
+    host.communicator("/api/admin/broadcasts").catch(refused),
+    host.communicator("/api/admin/sources").catch(refused),
+  ]);
+  if (!sent || !sources) return el("p", { class: "muted", text: tr("adminNotCommunicatorAdmin") });
+  return broadcasts(sent, sources.sources.filter((x) => x.enabled));
 }
 
 async function act(run, done) {
@@ -289,6 +329,7 @@ function broadcasts(sent, sources) {
   const source = el("select", { class: "tr-select" }, sources.map((x) => el("option", { value: x.id, text: x.name })));
   source.value = (sources.find((x) => x.name === "ivrit.ai") ?? sources[0])?.id ?? "";
   const send = el("button", { class: "btn primary", type: "submit", text: tr("broadcastSend") });
+  const test = el("button", { class: "btn", type: "button", text: tr("broadcastTest") });
   const form = el("form", { class: "stack" }, [
     field(tr("broadcastFrom"), source),
     el("h4", { text: tr("broadcastHebrew") }),
@@ -297,58 +338,114 @@ function broadcasts(sent, sources) {
     el("h4", { text: tr("broadcastEnglish") }),
     field(tr("broadcastHeading"), en.title),
     field(tr("broadcastText"), en.body),
-    el("div", { class: "row" }, [send]),
+    el("p", { class: "muted", text: tr("broadcastTestHint") }),
+    el("div", { class: "row" }, [test, send]),
   ]);
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const message = {
-      source_id: source.value,
-      he: { title: he.title.value.trim(), body: he.body.value.trim() },
-      en: { title: en.title.value.trim(), body: en.body.value.trim() },
-    };
-    send.disabled = true;
+  const message = () => ({
+    source_id: source.value,
+    he: { title: he.title.value.trim(), body: he.body.value.trim() },
+    en: { title: en.title.value.trim(), body: en.body.value.trim() },
+  });
+  const busy = async (run) => {
+    send.disabled = test.disabled = true;
     try {
-      const reach = await host.communicator("/api/admin/broadcasts", { method: "POST", body: { ...message, dry_run: true } });
-      if (!reach.recipients) return host.toast(tr("broadcastNobody"));
-      if (!(await host.ask(tr("broadcastConfirm", { recipients: count(reach.recipients), devices: count(reach.devices) }), { ok: tr("broadcastSend") }))) return;
-      const done = await host.communicator("/api/admin/broadcasts", { method: "POST", body: message });
-      host.toast(tr("broadcastSent", { recipients: count(done.recipients) }));
-      await load();
+      await run();
     } catch (err) {
       host.toast(serverError(err.data, "adminActionError"));
     } finally {
-      send.disabled = false;
+      send.disabled = test.disabled = false;
     }
+  };
+  // To this admin alone (their own phone or browser, with notifications on): the
+  // whole thing, pop-up and counts, before anyone else sees it.
+  test.addEventListener("click", () => form.reportValidity() && busy(async () => {
+    const reach = await host.communicator("/api/admin/broadcasts", { method: "POST", body: { ...message(), test: true, dry_run: true } });
+    if (!reach.recipients) return host.toast(tr("broadcastTestNobody"));
+    await host.communicator("/api/admin/broadcasts", { method: "POST", body: { ...message(), test: true } });
+    host.toast(tr("broadcastTestSent"));
+    await load();
+  }));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(async () => {
+      const reach = await host.communicator("/api/admin/broadcasts", { method: "POST", body: { ...message(), dry_run: true } });
+      if (!reach.recipients) return host.toast(tr("broadcastNobody"));
+      if (!(await host.ask(tr("broadcastConfirm", { recipients: count(reach.recipients), devices: count(reach.devices) }), { ok: tr("broadcastSend"), danger: true }))) return;
+      const done = await host.communicator("/api/admin/broadcasts", { method: "POST", body: message() });
+      host.toast(tr("broadcastSent", { recipients: count(done.recipients) }));
+      await load();
+    });
   });
-  const bar = (value, whole, k, name) => el("div", { class: "tr-bar-row wide" }, [
-    el("div", { class: "tr-bar-track" }, [el("div", { class: `tr-bar s${k}`, style: `width:${whole ? Math.max((100 * value) / whole, value ? 1 : 0) : 0}%`, title: `${name}: ${count(value)}` })]),
-    el("span", { class: "num", text: `${count(value)} · ${percent(value, whole)}` }),
+  return el("div", { class: "stack" }, [
+    el("section", { class: "card stack tr-usage" }, [
+      el("h3", { text: tr("broadcastTitle") }),
+      el("p", { class: "muted", text: tr("broadcastHint") }),
+      form,
+    ]),
+    el("section", { class: "card stack tr-usage" }, [
+      el("h3", { text: tr("broadcastSentList") }),
+      sent.length ? el("div", { class: "stack tr-usage-card" }, [rateLegend(), ...sent.map((b) => broadcastSummary(b, true))]) : el("p", { class: "muted", text: tr("broadcastNone") }),
+    ]),
   ]);
+}
+
+const rateLegend = () => host.el("div", { class: "tr-legend" }, [
+  host.el("span", {}, [host.el("i", { class: "box s1" }), document.createTextNode(tr("broadcastReceived"))]),
+  host.el("span", {}, [host.el("i", { class: "box s2" }), document.createTextNode(tr("broadcastRead"))]),
+  host.el("span", {}, [host.el("i", { class: "box s3" }), document.createTextNode(tr("broadcastClicked"))]),
+]);
+
+// One message: its title (a link to its own page, from the list), when and by whom,
+// its text with links live, and received, read and clicked as shares of its recipients.
+function broadcastSummary(b, linked) {
+  const { el } = host;
+  const bar = (value, k, name) => el("div", { class: "tr-bar-row wide" }, [
+    el("div", { class: "tr-bar-track" }, [el("div", { class: `tr-bar s${k}`, style: `width:${b.recipients ? Math.max((100 * value) / b.recipients, value ? 1 : 0) : 0}%`, title: `${name}: ${count(value)}` })]),
+    el("span", { class: "num", text: `${count(value)} · ${percent(value, b.recipients)}` }),
+  ]);
+  const title = linked ? el("a", { href: `#admin/messages/${encodeURIComponent(b.id)}`, dir: "auto", text: b.he.title }) : el("b", { dir: "auto", text: b.he.title });
+  return el("div", { class: "tr-kind" }, [
+    el("div", { class: "row spread" }, [
+      el("span", { class: "row" }, [title, b.test ? el("span", { class: "tag", text: tr("broadcastTestTag") }) : null]),
+      el("span", { class: "muted", text: tr("broadcastRecipients", { n: count(b.recipients) }) }),
+    ]),
+    el("div", { class: "sub muted", dir: "auto", text: [when(Date.parse(b.created_at) / 1000), b.created_by].join(" · ") }),
+    el("p", { class: "tr-broadcast-text", dir: "auto" }, withLinks(b.he.body)),
+    bar(b.received, 1, tr("broadcastReceived")),
+    bar(b.read, 2, tr("broadcastRead")),
+    bar(b.clicked ?? 0, 3, tr("broadcastClicked")),
+  ]);
+}
+
+// One message's own page: the summary, and how many had received, read and clicked it
+// by each day since it was sent. Past 13 months only its totals are left.
+function broadcastHistory(b) {
+  const { el } = host;
+  let received = 0, read = 0, clicked = 0;
+  const days = (b.days ?? []).map((d) => ({
+    day: d.day,
+    received: (received += d.received),
+    read: (read += d.read),
+    clicked: (clicked += d.clicked),
+  }));
   return el("section", { class: "card stack tr-usage" }, [
-    el("h3", { text: tr("broadcastTitle") }),
-    el("p", { class: "muted", text: tr("broadcastHint") }),
-    form,
-    el("h4", { text: tr("broadcastSentList") }),
-    sent.length
-      ? el("div", { class: "stack tr-usage-card" }, [
-          el("div", { class: "tr-legend" }, [
-            el("span", {}, [el("i", { class: "box s1" }), document.createTextNode(tr("broadcastReceived"))]),
-            el("span", {}, [el("i", { class: "box s2" }), document.createTextNode(tr("broadcastRead"))]),
-            el("span", {}, [el("i", { class: "box s3" }), document.createTextNode(tr("broadcastClicked"))]),
-          ]),
-          ...sent.map((b) => el("div", { class: "tr-kind" }, [
-            el("div", { class: "row spread" }, [
-              el("b", { dir: "auto", text: b.he.title }),
-              el("span", { class: "muted", text: tr("broadcastRecipients", { n: count(b.recipients) }) }),
-            ]),
-            el("div", { class: "sub muted", dir: "auto", text: [when(Date.parse(b.created_at) / 1000), b.created_by].join(" · ") }),
-            el("p", { class: "tr-broadcast-text", dir: "auto" }, withLinks(b.he.body)),
-            bar(b.received, b.recipients, 1, tr("broadcastReceived")),
-            bar(b.read, b.recipients, 2, tr("broadcastRead")),
-            bar(b.clicked ?? 0, b.recipients, 3, tr("broadcastClicked")),
-          ])),
+    el("a", { class: "btn quiet small tr-back", href: "#admin/messages" }, [host.icon("back"), el("span", { text: tr("broadcastAll") })]),
+    rateLegend(),
+    broadcastSummary(b, false),
+    days.length > 1
+      ? lineChart(tr("broadcastOverTime"), days, [
+          { key: "received", name: tr("broadcastReceived") },
+          { key: "read", name: tr("broadcastRead") },
+          { key: "clicked", name: tr("broadcastClicked") },
         ])
-      : el("p", { class: "muted", text: tr("broadcastNone") }),
+      : el("p", { class: "muted", text: days.length ? tr("broadcastFirstDay") : tr("broadcastTotalsOnly") }),
+    b.he.body !== b.en.body || b.he.title !== b.en.title
+      ? el("div", { class: "stack" }, [
+          el("h4", { text: tr("broadcastEnglish") }),
+          el("b", { dir: "ltr", text: b.en.title }),
+          el("p", { class: "tr-broadcast-text", dir: "ltr" }, withLinks(b.en.body)),
+        ])
+      : null,
   ]);
 }
 
