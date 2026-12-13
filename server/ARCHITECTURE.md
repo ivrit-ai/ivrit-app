@@ -70,6 +70,12 @@ ivrit.ai is a Hebrew-focused audio transcription service built as a non-profit p
 - Admins turn links off, replace them, and export files to another bucket (`EXPORT_S3_*`)
 - Decisions in `docs/shared-files.md` (repo root)
 
+### App Usage (Android)
+- The Android app reports its opens (a start, or a return after 30 minutes away) and its notifications shown and tapped (which kind, never the content) to `POST /usage`, under a random install id, with its session when signed in (`usage.py`). Builds before the native counting (`"usage"` not in its features) have their opens counted by the page instead (`countOpens` in `web/app.js`); the native side adopts the page's install id so an upgraded install stays one
+- Kept here as the record (`usage_events`, dated in Israel's time); each event is also mirrored to PostHog under the account's pseudonym or the install id, never the email, so PostHog can be left without losing anything
+- After 13 months (`RETENTION_DAYS`) a day's events become totals with no one in them (`usage_daily`, rolled up by the history prune); a deleted account's events go with it, including what its installs recorded signed out
+- Admins (`ADMIN_EMAILS`) see it at `GET /admin/usage`, drawn on the admin page (`web/transcription/admin.js`)
+
 ### Deployment Modes
 - **Cloud:** Google OAuth + Google Drive storage + RunPod GPU compute
 - **Local/On-Premise:** Local filesystem storage + local GPU inference, no OAuth required

@@ -10,7 +10,7 @@
         "popup": "boolean: messages show on screen (Android: the channel's importance; iPhone: banners allowed)",
         "platform": "\"android\" | \"ios\": for wording only (which settings to describe), never for behaviour",
         "importance": "number, Android only: the channel's importance",
-        "features": "string[], optional: what this shell can do beyond the contract's common methods (\"watchFolders\", \"localTranscription\", \"appSettings\", \"saveFiles\", \"readShared\", \"bundledModel\", \"turboModel\" (Android: Galaxy S23s and later), \"benchmark\" (Android: any phone that can run Turbo))",
+        "features": "string[], optional: what this shell can do beyond the contract's common methods (\"watchFolders\", \"localTranscription\", \"appSettings\", \"saveFiles\", \"readShared\", \"bundledModel\", \"turboModel\" (Android: Galaxy S23s and later), \"benchmark\" (Android: any phone that can run Turbo), \"usage\" (Android: counts its own opens and notifications))",
         "turbo": "optional, Android from the build that offers Turbo to every capable phone: {offered: boolean, why: absent where offered, else \"android\" | \"processor\" | \"memory\" | \"library\" (the phone cannot run it) | \"phone\" (it can, for the benchmark only: not a Galaxy S23 or later) | \"slow\" | \"failing\" (given up on it)}: the page tells the user once"
       }
     },
@@ -46,6 +46,19 @@
         "localOnly": "boolean: the user transcribes on their devices only (shared recordings and watched folders then do too)"
       },
       "result": {}
+    },
+    "usage": {
+      "feature": "usage",
+      "platforms": [
+        "android"
+      ],
+      "note": "The app's usage (server/usage.py): the shell counts its opens and its notifications shown and tapped, and sends them itself, once its install id is settled here. The page passes the id it counted opens under before (builds without the feature), so an install keeps one id.",
+      "options": {
+        "install": "string, optional: the id the page counted opens under (localStorage usage_install)"
+      },
+      "result": {
+        "install": "string: this install's id"
+      }
     },
     "takeOpened": {
       "options": {},

@@ -531,6 +531,145 @@ button.tr-who::after,
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- the Android app's usage, on the admin page (admin.js) ---------- */
+
+/* Series colors by place, never by rank: blue, then orange (validated for
+   colorblind separation and 3:1 against the card, in each theme). */
+.tr-usage {
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+}
+
+:root[data-theme="dark"] .tr-usage {
+  --series-1: #3987e5;
+  --series-2: #d95926;
+}
+
+.tr-usage h4 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.tr-usage-card {
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.tr-usage-plot {
+  position: relative;
+}
+
+.tr-usage-chart {
+  height: 180px;
+  outline: none;
+}
+
+.tr-usage-chart:focus-visible {
+  outline: 2px solid var(--line);
+  outline-offset: 2px;
+}
+
+.tr-usage-chart .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.tr-usage-chart .s1 { stroke: var(--series-1); }
+.tr-usage-chart .s2 { stroke: var(--series-2); }
+
+.tr-usage-chart .dot {
+  stroke: var(--card);
+  stroke-width: 2;
+}
+
+.tr-usage-chart .dot.s1 { fill: var(--series-1); }
+.tr-usage-chart .dot.s2 { fill: var(--series-2); }
+
+.tr-usage-chart .crosshair {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.tr-usage-chart .end-label {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.tr-tip {
+  position: absolute;
+  top: 0;
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.tr-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Line keys: a short stroke of the series' color, in tooltips and the lines' legend. */
+.tr-tip-row i,
+.tr-legend-lines i {
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.tr-usage .tr-legend i.s1,
+.tr-tip-row i.s1 { background: var(--series-1); }
+.tr-usage .tr-legend i.s2,
+.tr-tip-row i.s2 { background: var(--series-2); }
+
+.tr-kind {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.tr-bar-row {
+  display: grid;
+  grid-template-columns: 1fr 4.5em;
+  align-items: center;
+  gap: 8px;
+}
+
+.tr-bar-track {
+  height: 10px;
+}
+
+/* From the baseline (the start), its data end rounded. */
+.tr-bar {
+  height: 100%;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+}
+
+.tr-bar.s1 { background: var(--series-1); }
+.tr-bar.s2 { background: var(--series-2); }
+
+.tr-bar-row .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.tr-usage-table summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
 /* ---------- watched folders (Settings, Android) ---------- */
 
 .watch-row {

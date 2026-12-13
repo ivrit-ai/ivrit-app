@@ -73,7 +73,7 @@ final class Notifications {
             .setAutoCancel(true)
             .setWhen(p.optLong("ts", System.currentTimeMillis()))
             .setShowWhen(true)
-            .setContentIntent(openIntent(context, id));
+            .setContentIntent(openIntent(context, id, "message"));
         if (p.has("st")) builder.setSubText(p.optString("st"));
         if (sourceId != null) {
             builder.setGroup("source:" + sourceId);
@@ -82,6 +82,7 @@ final class Notifications {
         }
         try {
             NotificationManagerCompat.from(context).notify(id.hashCode(), builder.build());
+            Usage.record(context, Usage.SHOWN, "message");
         } catch (SecurityException ignored) {
             // Permission withdrawn between the check and here.
         }
@@ -106,9 +107,10 @@ final class Notifications {
             .setAutoCancel(true)
             .setLargeIcon(BitmapFactory.decodeResource(
                 context.getResources(), "whatsapp".equals(origin) ? R.drawable.whatsapp_mark : R.mipmap.ic_launcher))
-            .setContentIntent(openIntent(context, messageId));
+            .setContentIntent(openIntent(context, messageId, "transcript"));
         try {
             NotificationManagerCompat.from(context).notify(messageId.hashCode(), builder.build());
+            Usage.record(context, Usage.SHOWN, "transcript");
         } catch (SecurityException ignored) {
             // Permission withdrawn between the check and here.
         }
@@ -121,6 +123,7 @@ final class Notifications {
         Intent intent = new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
+            .putExtra(Usage.EXTRA_NOTIFICATION, "notifications_work")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         String text = context.getString(R.string.notifications_work_text);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL)
@@ -134,6 +137,7 @@ final class Notifications {
                 context, "notifications-work".hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         try {
             NotificationManagerCompat.from(context).notify("notifications-work".hashCode(), builder.build());
+            Usage.record(context, Usage.SHOWN, "notifications_work");
         } catch (SecurityException ignored) {
             // Permission withdrawn between the check and here.
         }
@@ -181,7 +185,7 @@ final class Notifications {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setProgress(100, Math.max(0, percent), percent < 0 || "saving".equals(phase))
             .addAction(0, context.getString(R.string.local_stop), cancel)
-            .setContentIntent(linkIntent(context, "#transcribe"));
+            .setContentIntent(linkIntent(context, "#transcribe", null));
         return builder.build();
     }
 
@@ -201,7 +205,7 @@ final class Notifications {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setProgress(100, Math.max(0, percent), false)
             .addAction(0, context.getString(R.string.local_stop), cancel)
-            .setContentIntent(linkIntent(context, "#transcribe"))
+            .setContentIntent(linkIntent(context, "#transcribe", null))
             .build();
     }
 
@@ -215,9 +219,10 @@ final class Notifications {
             .setContentText(context.getString(R.string.prepare_ready_text))
             .setSilent(true)
             .setAutoCancel(true)
-            .setContentIntent(linkIntent(context, "#transcribe"));
+            .setContentIntent(linkIntent(context, "#transcribe", "prepared"));
         try {
             NotificationManagerCompat.from(context).notify("turbo-ready".hashCode(), builder.build());
+            Usage.record(context, Usage.SHOWN, "prepared");
         } catch (SecurityException ignored) {
             // Notifications not allowed after all: only the word is lost.
         }
@@ -238,9 +243,10 @@ final class Notifications {
             .setContentText(name)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
-            .setContentIntent(linkIntent(context, link));
+            .setContentIntent(linkIntent(context, link, "local_ready"));
         try {
             NotificationManagerCompat.from(context).notify(("ready:" + key).hashCode(), builder.build());
+            Usage.record(context, Usage.SHOWN, "local_ready");
         } catch (SecurityException ignored) {
             // Permission withdrawn between the check and here.
         }
@@ -259,28 +265,36 @@ final class Notifications {
             .setContentText(text != null ? text : name)
             .setStyle(text != null ? new NotificationCompat.BigTextStyle().bigText(text) : null)
             .setAutoCancel(true)
-            .setContentIntent(linkIntent(context, "#transcribe"));
+            .setContentIntent(linkIntent(context, "#transcribe", "local_failed"));
         try {
             NotificationManagerCompat.from(context).notify(("failed:" + key).hashCode(), builder.build());
+            Usage.record(context, Usage.SHOWN, "local_failed");
         } catch (SecurityException ignored) {
             // Permission withdrawn between the check and here.
         }
     }
 
-    /** Opens the app at a place in it (a transcript, My files). */
-    private static PendingIntent linkIntent(Context context, String link) {
+    /**
+     * Opens the app at a place in it (a transcript, My files). which names the
+     * notification, for its tap to be counted (Usage), or is null for one that is not
+     * (work in progress); each has its own request code, so neither's extras replace
+     * the other's.
+     */
+    private static PendingIntent linkIntent(Context context, String link, String which) {
         Intent intent = new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_VIEW)
             .putExtra(EXTRA_LINK, link)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (which != null) intent.putExtra(Usage.EXTRA_NOTIFICATION, which);
         return PendingIntent.getActivity(
-            context, link.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            context, (link + "|" + which).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
-    private static PendingIntent openIntent(Context context, String id) {
+    private static PendingIntent openIntent(Context context, String id, String which) {
         Intent intent = new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_VIEW)
             .putExtra(EXTRA_MESSAGE, id)
+            .putExtra(Usage.EXTRA_NOTIFICATION, which)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(
             context, id.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

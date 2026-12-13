@@ -13,11 +13,13 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         visible = true;
+        Usage.resumed(this);
     }
 
     @Override
     public void onPause() {
         visible = false;
+        Usage.paused();
         super.onPause();
     }
 
