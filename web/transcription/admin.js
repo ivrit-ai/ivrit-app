@@ -100,7 +100,7 @@ function usage(u) {
   const title = el("h3", { text: tr("usageTitle") });
   if (!u.since) return el("section", { class: "card stack" }, [title, el("p", { class: "muted", text: tr("usageNone") })]);
   const days = everyDay(u.days, u.since > daysBefore(u.today, 89) ? u.since : daysBefore(u.today, 89), u.today);
-  // Opens a day per install that opened the app that day, over the last 30 days.
+  // Opens a day per device that opened the app that day, over the last 30 days.
   const month = days.slice(-30);
   const activeDays = month.reduce((sum, d) => sum + d.installs, 0);
   const perDay = activeDays ? (month.reduce((sum, d) => sum + d.opens, 0) / activeDays).toFixed(1) : "–";
@@ -115,7 +115,10 @@ function usage(u) {
       el("span", { class: "muted", text: tr("usageTileLine", { accounts: count(w.accounts), opens: count(w.opens) }) }),
     ]))),
     el("p", { text: tr("usagePerDay", { n: perDay }) }),
-    lineChart(tr("usageActiveDaily"), days, [{ key: "installs", name: tr("usageInstalls") }, { key: "accounts", name: tr("usageAccounts") }]),
+    lineChart(tr("usageActiveDaily"), days, [
+      { key: "installs", name: tr("usageInstalls"), short: tr("usageDevicesShort") },
+      { key: "accounts", name: tr("usageAccounts"), short: tr("usageAccountsShort") },
+    ]),
     lineChart(tr("usageOpensDaily"), days, [{ key: "opens", name: tr("usageOpens") }]),
     lineChart(tr("usageNotificationsDaily"), days, [{ key: "shown", name: tr("usageShown") }, { key: "tapped", name: tr("usageTapped") }]),
     asTable(
@@ -183,7 +186,7 @@ function lineChart(title, days, series) {
     const ends = series.map((s, k) => ({ k, s, at: y(days[n - 1][s.key]) })).sort((a, b) => a.at - b.at);
     ends.forEach((e, j) => {
       if (j && e.at - ends[j - 1].at < 12) e.at = ends[j - 1].at + 12;
-      if (series.length > 1) add("text", { class: "end-label", x: W - R, y: Math.max(e.at - 6, 10), "text-anchor": "end" }, e.s.name);
+      if (series.length > 1) add("text", { class: "end-label", x: W - R, y: Math.max(e.at - 6, 10), "text-anchor": "end" }, e.s.short ?? e.s.name);
     });
     const cross = add("line", { class: "crosshair", y1: T, y2: H - B, visibility: "hidden" });
     const dots = series.map((_, k) => add("circle", { class: `dot s${k + 1}`, r: 4, visibility: "hidden" }));
