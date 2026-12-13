@@ -558,8 +558,72 @@ button.tr-who::after,
   text-decoration: underline;
 }
 
-.tr-usage .tr-legend i.s3 { background: var(--series-3); }
+.tr-usage .tr-legend i.s3,
+.tr-tip-row i.s3 { background: var(--series-3); }
 .tr-bar.s3 { background: var(--series-3); }
+.tr-usage-chart .s3 { stroke: var(--series-3); }
+.tr-usage-chart .dot.s3 { fill: var(--series-3); }
+
+/* The admins' panel: its sections in a sidebar beside the one shown; on a narrow
+   screen, a row of tabs above it. */
+.tr-admin-panel {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.tr-admin-nav {
+  position: sticky;
+  top: 12px;
+  display: grid;
+  gap: 2px;
+}
+
+.tr-admin-nav a {
+  padding: 8px 12px;
+  border-inline-start: 3px solid transparent;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.tr-admin-nav a:hover {
+  background: var(--card);
+}
+
+.tr-admin-nav a[aria-current="page"] {
+  border-inline-start-color: var(--accent);
+  background: var(--card);
+  font-weight: 600;
+}
+
+.tr-admin-body.loading {
+  opacity: 0.55;
+  transition: opacity 0.2s;
+}
+
+@media (max-width: 720px) {
+  .tr-admin-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tr-admin-nav {
+    position: static;
+    display: flex;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .tr-admin-nav a {
+    white-space: nowrap;
+    border-inline-start: 0;
+    border-bottom: 3px solid transparent;
+  }
+
+  .tr-admin-nav a[aria-current="page"] {
+    border-bottom-color: var(--accent);
+  }
+}
 
 .tr-usage h4 {
   margin: 0;

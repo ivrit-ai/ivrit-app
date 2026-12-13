@@ -1105,8 +1105,8 @@ export function showScreen(node) {
 }
 
 // #t/<results id>[?f=<folder>&s=<segment>]: a transcript; #t/stats: Stats for Nerds;
-// #f/<folder>: a folder's list; #s/<code>: a file shared with ivrit.ai; #admin: the
-// admins' page.
+// #f/<folder>: a folder's list; #s/<code>: a file shared with ivrit.ai; #admin[/<section>]:
+// the admins' panel.
 async function route() {
   const inFolder = folderInHash();
   const sharedLink = location.hash.match(/^#s\/([A-Za-z0-9_-]+)$/);
@@ -1115,9 +1115,10 @@ async function route() {
     if (!$("tr-screen").hidden && reader.busy()) return;
     return shared.open(sharedLink[1]);
   }
-  if (location.hash === "#admin") {
+  const adminPath = location.hash.match(/^#admin(?:\/(.*))?$/);
+  if (adminPath) {
     host.showTranscribe();
-    return import("./admin.js").then((m) => m.open(host, showScreen, backToList));
+    return import("./admin.js").then((m) => m.open(host, showScreen, backToList, adminPath[1] ?? ""));
   }
   if (location.hash.startsWith("#f/")) {
     host.showTranscribe();
