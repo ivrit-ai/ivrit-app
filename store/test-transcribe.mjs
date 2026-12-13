@@ -323,9 +323,12 @@ try {
     hints: document.querySelectorAll("#install-hint, #ios-hint, #notify-banner:not([hidden])").length,
     notifications: document.getElementById("permission")?.textContent ?? "",
     enable: !document.getElementById("enable")?.hidden,
+    help: document.querySelector("#permission-help .help h3")?.textContent ?? "",
   }));
-  check("in a browser: not an installable app, and notifications are the phone app's", webApp.manifest === 0 && webApp.hints === 0
-    && webApp.notifications.includes("לאפליקציית ivrit.ai") && !webApp.enable, JSON.stringify(webApp));
+  // Headless Chromium refuses notifications: then the browser's own help, not the phone's.
+  check("in a browser: not an installable app, and notifications can be turned on here (or how to unblock them in the browser)",
+    webApp.manifest === 0 && webApp.hints === 0
+    && ((webApp.notifications.includes("עדיין לא הופעלו") && webApp.enable) || webApp.help === "ההתראות חסומות לאתר הזה"), JSON.stringify(webApp));
   await page.click("#transcribe-settings-box a[href='#t/stats']");
   const nerds = await page.waitForSelector(".tr-nerds .tr-figure", { timeout: 15000 }).catch(() => null);
   check("Stats for Nerds", Boolean(nerds) && (await page.locator(".tr-nerds .tr-chart").count()) >= 5);
@@ -783,6 +786,40 @@ try {
   if (await app.locator("#sheet[open]").count()) await pressBack();
   await pressBack();
   check("back from Sources returns to Messages", await app.locator("#view-inbox").isVisible());
+
+  // --- an admins' broadcast (this phone has notifications now): a pop-up, once, the
+  // links in its text live; received, read and clicked counted for the admins
+  const broadcast = await comm.call("POST", "/api/admin/broadcasts", { cookie: admin.cookie, body: {
+    source_id: "ivrit-app-server",
+    he: { title: "עדכון חשוב", body: "יש גרסה חדשה. פרטים ב-https://www.ivrit.ai/news ותודה." },
+    en: { title: "Big news", body: "A new version. Details: https://www.ivrit.ai/news" },
+  } });
+  await app.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const popped = await app.waitForSelector("#broadcast[open]", { timeout: 10000 }).catch(() => null);
+  const shown = await app.evaluate(() => ({
+    title: document.getElementById("broadcast-title").textContent,
+    links: [...document.querySelectorAll("#broadcast a")].map((a) => [a.textContent, a.getAttribute("href"), a.target]),
+  }));
+  check("an admins' broadcast pops up in the app, the link in its text live",
+    broadcast.status < 300 && Boolean(popped) && shown.title === "עדכון חשוב" && shown.links.length === 1
+    && shown.links.some(([text, href, target]) => href === "https://www.ivrit.ai/news" && text === href && target === "_blank"),
+    JSON.stringify([broadcast.status, broadcast.json, shown]));
+  await app.screenshot({ path: path.join(OUT, "bt-phone-broadcast.png") });
+  // The link opens elsewhere (a new tab here, the phone's browser in the app).
+  const [opened] = await Promise.all([phone.waitForEvent("page", { timeout: 5000 }).catch(() => null), app.click("#broadcast a").catch(() => null)]);
+  await opened?.close();
+  await app.waitForTimeout(800);
+  const afterClick = (await comm.call("GET", "/api/admin/broadcasts", { cookie: admin.cookie })).json?.[0];
+  check("...a click on it is counted, and the pop-up stays until closed",
+    afterClick?.clicked === 1 && (await app.locator("#broadcast[open]").count()) === 1, JSON.stringify(afterClick));
+  await app.click("#broadcast button[value='ok']").catch(() => null);
+  await app.waitForTimeout(1200);
+  const counted = (await comm.call("GET", "/api/admin/broadcasts", { cookie: admin.cookie })).json?.[0];
+  check("...closed, it is read: the admins see it received, read and clicked",
+    !(await app.locator("#broadcast[open]").count()) && counted?.received >= 1 && counted?.read === 1 && counted?.clicked === 1, JSON.stringify(counted));
+  await app.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await app.waitForTimeout(1500);
+  check("...and it does not pop up again", !(await app.locator("#broadcast[open]").count()));
 
   await app.evaluate(() => (window.__fake.status = { ...window.__fake.status, popup: false, importance: 3 }));
   await app.click("#tabs button[data-view='settings']");

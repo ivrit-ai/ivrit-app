@@ -1208,6 +1208,17 @@ dialog::backdrop {
   font: 700 22px/1.25 var(--font-display);
 }
 
+/* An admins' broadcast: its text as written (line breaks kept), its links live. */
+.broadcast #broadcast-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.broadcast a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .dialog p {
   margin: 0 0 18px;
   color: var(--ink-2);

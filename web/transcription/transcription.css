@@ -538,12 +538,28 @@ button.tr-who::after,
 .tr-usage {
   --series-1: #2a78d6;
   --series-2: #eb6834;
+  --series-3: #1baf7a; /* under 3:1 on the light card: always beside its number */
 }
 
 :root[data-theme="dark"] .tr-usage {
   --series-1: #3987e5;
   --series-2: #d95926;
+  --series-3: #199e70;
 }
+
+.tr-broadcast-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tr-broadcast-text a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.tr-usage .tr-legend i.s3 { background: var(--series-3); }
+.tr-bar.s3 { background: var(--series-3); }
 
 .tr-usage h4 {
   margin: 0;
@@ -644,6 +660,15 @@ button.tr-who::after,
   grid-template-columns: 1fr 4.5em;
   align-items: center;
   gap: 8px;
+}
+
+/* A number and its share beside the bar. */
+.tr-bar-row.wide {
+  grid-template-columns: 1fr 8em;
+}
+
+.tr-bar-row .num {
+  white-space: nowrap;
 }
 
 .tr-bar-track {
