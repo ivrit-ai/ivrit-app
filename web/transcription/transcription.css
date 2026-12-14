@@ -1034,7 +1034,7 @@ button.tr-who::after,
   content: "–";
 }
 
-/* How to make a key that works: RunPod's steps, the one most often missed set apart. */
+/* How to make a key that works: RunPod's steps, the permissions drawn as its boxes ticked. */
 .tr-key-guide {
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -1048,18 +1048,95 @@ button.tr-who::after,
 
 .tr-key-guide ol {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   margin: 12px 0 0;
   padding-inline-start: 22px;
 }
 
-.tr-key-guide li a {
-  margin-inline-start: 6px;
+.tr-key-guide li .sub {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
 }
 
-.tr-key-guide li.key {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
+/* A button or option as RunPod's console names it. */
+.tr-ui {
   font-weight: 600;
+  white-space: nowrap;
+}
+
+/* A permission as RunPod shows it: the section (and row), its boxes ticked; the one most
+   often missed outlined. In the guide and under a check that found it missing. */
+.tr-perms {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.tr-perm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: 14px;
+}
+
+.tr-perm.key {
+  border-color: var(--ink);
+}
+
+.tr-key-check-list .tr-perm {
+  margin-top: 6px;
+}
+
+.tr-perm-name {
+  display: grid;
+  font-weight: 600;
+}
+
+.tr-perm-row {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.tr-perm-ticks {
+  display: flex;
+  gap: 12px;
+}
+
+.tr-perm-tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tr-perm-tick::before {
+  content: "✓";
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* The saved key, its balance under it. */
+#tr-runpod .row.spread .sub {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* A key is typed left to right; the placeholder reads in the page's own direction. */
+[dir="rtl"] #tr-runpod input:placeholder-shown {
+  direction: rtl;
 }
