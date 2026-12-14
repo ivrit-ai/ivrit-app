@@ -304,10 +304,10 @@ try {
   check("...and where to transcribe: the servers by default, or this device", (await page.locator("#transcribe-settings-box .tr-where button").count()) === 2
     && (await page.locator("#transcribe-settings-box .tr-where button[aria-pressed='true']").textContent()).includes("בשרתים"));
   check("...but not sharing with ivrit.ai", !(await page.locator("#transcribe-settings-box").textContent()).includes("לשתף"));
-  // No key saved: how to make one that works, open, its Serverless endpoints step set apart.
-  check("...with RunPod's steps to make a key, open while none is saved, the easily missed one marked",
+  // No key saved: how to make one that works, open, its Serverless endpoints permission set apart.
+  check("...with RunPod's steps to make a key, open while none is saved, the easily missed permission marked",
     (await page.locator("#tr-runpod details.tr-key-guide[open] li").count()) === 6
-    && (await page.locator("#tr-runpod .tr-key-guide li.key").innerText()).includes("Serverless endpoints"));
+    && (await page.locator("#tr-runpod .tr-key-guide .tr-perm.key").innerText()).includes("Serverless endpoints"));
   // The key check, for a key typed and not saved: one that is not a key, said so line by line.
   await page.fill("#transcribe-settings-box input[type=password]", "not a key");
   await page.click("#tr-runpod button:has-text('בדיקת המפתח')");

@@ -81,7 +81,7 @@ export async function render(box, host, onChange) {
   ])]);
   const phoneModelBox = await phoneModel(host, describeOnDevice);
   const status = boot.runpodKeyStatus || {};
-  const balance = el("span", { class: "muted" });
+  const balance = el("span", { class: "sub" });
   const input = el("input", { class: "tr-input", type: "password", autocomplete: "off", placeholder: tr("runpodKeyPlaceholder"), dir: "ltr" });
   const save = el("button", { class: "btn primary small", type: "submit", text: tr("save") });
   const checked = el("div", { class: "tr-key-check", "aria-live": "polite" });
@@ -91,7 +91,7 @@ export async function render(box, host, onChange) {
     el("p", { class: "muted", text: tr("runpodHelpText") }),
     status.has_key
       ? el("div", { class: "row spread" }, [
-          el("span", { text: tr("runpodKeySavedHint", { hint: status.hint }) }),
+          el("span", {}, [el("span", { text: tr("runpodKeySavedHint", { hint: status.hint }) }), balance]),
           el("button", { class: "btn danger small", type: "button", text: tr("removeRunpodKey"), onclick: async () => {
             try {
               const next = await api.removeRunpodKey();
@@ -105,12 +105,10 @@ export async function render(box, host, onChange) {
         ])
       : null,
     status.load_failed ? el("p", { class: "muted", text: tr("runpodKeyLoadFailed") }) : null,
-    status.has_key ? balance : null,
     keyGuide(host, !status.has_key),
     el("div", { class: "row" }, [input, save]),
     el("div", { class: "row" }, [check]),
     checked,
-    el("a", { href: "https://youtu.be/xr8RQRFERLs", target: "_blank", rel: "noopener", class: "muted", text: tr("runpodHelpWatch") }),
   ]);
   const form = el("form", { class: "stack" }, [
     whereBox,
@@ -156,27 +154,70 @@ export async function render(box, host, onChange) {
 }
 
 // How to make a key that works, step by step in RunPod's console (as of December 2026):
-// open while no key is saved. A key needs both its Developer API section (setting the
-// endpoint up) and its Serverless endpoints section (sending it jobs).
-const RUNPOD_GUIDE = [
-  { text: "runpodGuide1", href: "https://console.runpod.io/", label: "console.runpod.io" },
-  { text: "runpodGuide2", href: "https://console.runpod.io/user/billing", label: "Billing" },
-  { text: "runpodGuide3", href: "https://console.runpod.io/user/credentials", label: "Credentials" },
-  { text: "runpodGuide4" },
-  { text: "runpodGuide5", key: true },
-  { text: "runpodGuide6" },
+// open while no key is saved; "perms" is the permissions to tick, drawn.
+const RUNPOD_GUIDE = ["runpodGuide1", "runpodGuide2", "runpodGuide3", "runpodGuide4", "perms", "runpodGuide5"];
+// The permissions a key needs, drawn as RunPod's boxes ticked: its Developer API section
+// (setting the endpoint up) and its Serverless endpoints section (sending it jobs, the one
+// most often missed: set apart).
+const RUNPOD_PERMS = [
+  { section: "Developer API", row: "All resources", ticks: ["Read", "Write"] },
+  { section: "Serverless endpoints", ticks: ["Read", "Write"], key: true },
 ];
 // The Developer API section's rows, by the scope RunPod's refusal names.
 const RUNPOD_SCOPES = { billing: "Billing", account: "Account", serverless: "Serverless", templates: "Templates" };
+// The checks whose finding is shown when they pass: an amount, not just "it works".
+const RUNPOD_CHECKS_TOLD = ["balance", "limits", "workers", "health"];
+// RunPod's pages, by the names the strings link them with.
+const RUNPOD_PAGES = {
+  console: "https://console.runpod.io/",
+  billing: "https://console.runpod.io/user/billing",
+  credentials: "https://console.runpod.io/user/credentials",
+};
+
+// A guide or check string as nodes: "[Billing](billing)" is a link on the word to that
+// RunPod page, "*Create API Key*" a button or option as RunPod's console names it.
+function runpodText(el, text) {
+  const nodes = [];
+  let at = 0;
+  for (const m of text.matchAll(/\[([^\]]+)\]\((\w+)\)|\*([^*]+)\*/g)) {
+    nodes.push(text.slice(at, m.index));
+    nodes.push(m[1]
+      ? el("a", { href: RUNPOD_PAGES[m[2]], target: "_blank", rel: "noopener", dir: "ltr", text: m[1] })
+      : el("span", { class: "tr-ui", dir: "ltr", text: m[3] }));
+    at = m.index + m[0].length;
+  }
+  nodes.push(text.slice(at));
+  return nodes;
+}
+
+// One permission as RunPod shows it: the section (and row), its boxes ticked.
+function permRow(el, { section, row, ticks, key }) {
+  return el("div", { class: key ? "tr-perm key" : "tr-perm", dir: "ltr" }, [
+    el("span", { class: "tr-perm-name" }, [el("span", { text: section }), row ? el("span", { class: "tr-perm-row", text: row }) : null]),
+    el("span", { class: "tr-perm-ticks" }, ticks.map((t) => el("span", { class: "tr-perm-tick", text: t }))),
+  ]);
+}
 
 function keyGuide({ el }, open) {
   return el("details", { class: "tr-key-guide", open }, [
     el("summary", { text: tr("runpodGuideTitle") }),
-    el("ol", {}, RUNPOD_GUIDE.map((step) => el("li", { class: step.key ? "key" : null }, [
-      el("span", { text: tr(step.text) }),
-      step.href ? el("a", { href: step.href, target: "_blank", rel: "noopener", dir: "ltr", text: step.label }) : null,
-    ]))),
+    el("ol", {}, RUNPOD_GUIDE.map((step) => step === "perms"
+      ? el("li", {}, [
+          el("span", { text: tr("runpodGuidePerms") }),
+          el("div", { class: "tr-perms" }, RUNPOD_PERMS.map((p) => permRow(el, p))),
+          el("span", { class: "sub", text: tr("runpodGuidePermsNote") }),
+        ])
+      : el("li", {}, runpodText(el, tr(step))))),
   ]);
+}
+
+// The boxes a refused check asks to tick, as the guide draws them.
+function permFix(c) {
+  if (c.reason === "scope") return { section: "Developer API", row: RUNPOD_SCOPES[c.scope] || c.scope, ticks: [c.access === "write" ? "Write" : "Read"] };
+  if (c.reason === "forbidden" && ["submit", "health"].includes(c.check)) return { section: "Serverless endpoints", ticks: ["Read", "Write"] };
+  if (c.reason === "forbidden" && c.check === "endpoints") return { section: "Developer API", row: "Serverless", ticks: ["Read"] };
+  if (c.reason === "forbidden" && c.check === "balance") return { section: "Developer API", row: "Billing", ticks: ["Read"] };
+  return null;
 }
 
 // What works with the key and what does not (server: diagnose_runpod_key): the key
@@ -193,21 +234,25 @@ async function checkKey(host, typed, box) {
   }
   const problems = checks.some((c) => c.state === "problem");
   const line = (c) => {
-    if (c.state === "skipped") return tr("runpodCheck_skipped");
     const money = (amount) => (typeof amount === "number" ? `$${amount.toFixed(2)}` : "");
     const vars = { ...c, balance: money(c.balance), current: money(c.current), limit: money(c.limit) };
-    // A permission the key's Developer API section lacks, by its row and box in RunPod's own words.
-    if (c.reason === "scope") return tr("runpodCheck_scope", { resource: RUNPOD_SCOPES[c.scope] || c.scope, access: c.access === "write" ? "Write" : "Read" });
+    if (permFix(c)) return tr("runpodCheck_editKey");
     return tr(c.reason ? `runpodCheck_${c.check}_${c.reason}` : `runpodCheck_${c.check}_${c.state}`, vars);
   };
-  box.replaceChildren(
+  // A check that passed is its name alone, unless what it found is worth reading.
+  const quiet = (c) => c.state === "skipped" || (c.state === "ok" && !RUNPOD_CHECKS_TOLD.includes(c.check));
+  box.replaceChildren(...[
     typed ? el("p", { class: "muted", text: tr("runpodCheckTyped") }) : null,
     el("p", { class: problems ? "notice" : "muted", text: tr(problems ? "runpodCheckProblems" : "runpodCheckAllGood") }),
     el("ul", { class: "tr-key-check-list" }, checks.map((c) => el("li", { "data-state": c.state }, [
       el("span", { class: "mark", "aria-hidden": "true" }),
-      el("span", {}, [el("span", { text: tr(`runpodCheck_${c.check}`) }), el("span", { class: "sub", text: line(c) })]),
+      el("span", {}, [
+        el("span", { text: tr(`runpodCheck_${c.check}`) }),
+        quiet(c) ? null : el("span", { class: "sub" }, runpodText(el, line(c))),
+        permFix(c) ? permRow(el, permFix(c)) : null,
+      ]),
     ]))),
-  );
+  ].filter(Boolean));
 }
 
 // The Turbo model the phone transcribes recordings with, in the background (the small
