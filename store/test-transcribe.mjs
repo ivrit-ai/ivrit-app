@@ -304,6 +304,26 @@ try {
   check("...and where to transcribe: the servers by default, or this device", (await page.locator("#transcribe-settings-box .tr-where button").count()) === 2
     && (await page.locator("#transcribe-settings-box .tr-where button[aria-pressed='true']").textContent()).includes("בשרתים"));
   check("...but not sharing with ivrit.ai", !(await page.locator("#transcribe-settings-box").textContent()).includes("לשתף"));
+  // No key saved: how to make one that works, open, its Serverless endpoints step set apart.
+  check("...with RunPod's steps to make a key, open while none is saved, the easily missed one marked",
+    (await page.locator("#tr-runpod details.tr-key-guide[open] li").count()) === 6
+    && (await page.locator("#tr-runpod .tr-key-guide li.key").innerText()).includes("Serverless endpoints"));
+  // The key check, for a key typed and not saved: one that is not a key, said so line by line.
+  await page.fill("#transcribe-settings-box input[type=password]", "not a key");
+  await page.click("#tr-runpod button:has-text('בדיקת המפתח')");
+  await page.waitForSelector("#tr-runpod .tr-key-check-list li", { timeout: 10000 }).catch(() => null);
+  const keyLines = await page.locator("#tr-runpod .tr-key-check-list li").evaluateAll((items) => items.map((li) => li.dataset.state));
+  check("Settings checks a typed RunPod key: not a key, the rest not checked",
+    keyLines[0] === "problem" && keyLines.length > 1 && keyLines.slice(1).every((s) => s === "skipped")
+    && (await page.locator("#tr-runpod .tr-key-check").innerText()).includes("rpa_"), keyLines.join(","));
+  await shot("2a-key-check");
+  await page.fill("#transcribe-settings-box input[type=password]", "");
+  // A notification's link to Settings' RunPod section opens Settings there.
+  await page.click("#tabs button[data-view='transcribe']");
+  await page.evaluate(() => (location.hash = "#settings/runpod"));
+  await page.waitForSelector("#view-settings:not([hidden]) #tr-runpod", { timeout: 10000 }).catch(() => null);
+  check("...and #settings/runpod opens Settings at the key", (await page.locator("#view-settings:not([hidden]) #tr-runpod").count()) === 1
+    && (await page.evaluate(() => location.hash)) === "", await page.evaluate(() => location.hash));
   await page.click("#transcribe-settings-box .tr-where button:not([aria-pressed='true'])");
   check("...this device, once chosen, is remembered", (await page.evaluate(() => localStorage.getItem("tr_where"))) === "device"
     && (await page.locator("#transcribe-settings-box .tr-where button[aria-pressed='true']").textContent()).includes("במכשיר הזה"));

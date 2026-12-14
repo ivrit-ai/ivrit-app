@@ -214,6 +214,28 @@ class Database:
             updated_at,
         )
 
+    # ---- a user's own RunPod key, refused on its last job ----
+
+    async def get_runpod_refusal(self, user_email: str, key_hash: str):
+        row = await self.fetchrow(
+            "SELECT reason FROM runpod_key_refusals WHERE user_email = ? AND key_hash = ?", user_email, key_hash
+        )
+        return row["reason"] if row else None
+
+    async def set_runpod_refusal(self, user_email: str, key_hash: str, reason: str, refused_at: int):
+        await self.execute(
+            "INSERT INTO runpod_key_refusals (user_email, key_hash, reason, refused_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (user_email) DO UPDATE SET "
+            "key_hash = excluded.key_hash, reason = excluded.reason, refused_at = excluded.refused_at",
+            user_email,
+            key_hash,
+            reason,
+            refused_at,
+        )
+
+    async def clear_runpod_refusal(self, user_email: str):
+        await self.execute("DELETE FROM runpod_key_refusals WHERE user_email = ?", user_email)
+
     # ---- the on-device benchmark (bench.py) ----
 
     async def add_bench_result(
@@ -300,7 +322,9 @@ class Database:
         """Everything kept here about one account (its account is being deleted). What
         it gave to shared files stays, under its pseudonym instead of its address, so
         the files' history holds together without naming the person."""
-        for table in ("quota_buckets", "drive_grants", "user_settings", "push_subscriptions", "consents"):
+        for table in (
+            "quota_buckets", "drive_grants", "user_settings", "push_subscriptions", "consents", "runpod_key_refusals"
+        ):
             await self.execute(f"DELETE FROM {table} WHERE user_email = ?", user_email)
         took_part = await self.fetchrow(
             "SELECT 1 AS yes FROM shared_versions WHERE saved_by = ? UNION ALL "

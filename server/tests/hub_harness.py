@@ -1,7 +1,7 @@
 """Runs the server for test_hub_mode.py: the real app, with two things swapped out -
 Google Drive becomes a local directory (HARNESS_DATA, one folder per refresh token),
 and RunPod's API is HARNESS_RUNPOD_URL (the test's fake), a user's own endpoint
-taken as ready. Everything else - sessions,
+taken as ready (the key check's reads of it go to the fake too). Everything else - sessions,
 uploads, transcoding, the hub, signed media links, Drive writes - runs for real.
 
     python tests/hub_harness.py <port>
@@ -51,6 +51,10 @@ async def _find_own_endpoint(runpod_token):
 
 app.check_runpod_endpoint = _own_endpoint
 app.find_runpod_endpoint = _find_own_endpoint
+# Settings' key check (diagnose_runpod_key) asks the fake too: RunPod's REST API under
+# /rest, its job gateway as the jobs' own.
+app.RUNPOD_V2_URL = f"{RUNPOD}/rest/v2"
+app.RUNPOD_JOBS_URL = f"{RUNPOD}/v2"
 
 # For browser tests: sign this browser in as the server's sign-in would (no Google).
 if os.environ.get("HARNESS_TEST_LOGIN"):

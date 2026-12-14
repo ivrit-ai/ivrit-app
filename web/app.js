@@ -969,8 +969,27 @@ async function openOwnLink(href) {
   const target = new URL(href, location.href);
   // A transcript's link by ?results= is read as the page starts: start there.
   if (target.search && target.search !== location.search) return location.assign(target.href);
+  if (settingsHash(target.hash)) return openSettingsFromHash(target.hash);
   location.hash = ownLinkHash(target) || "#transcribe";
   showView("transcribe");
+}
+
+// Settings, at a section of it: #settings/runpod, the user's own RunPod key (the
+// server's "transcription failed" links there when the key is to blame).
+const settingsHash = (hash) => /^#settings(\/[a-z]+)?$/.exec(hash || "");
+
+function openSettingsAt(section, check) {
+  if (section) transcriptionSettings.focus(section, check);
+  showView("settings");
+  if (!section) $("transcribe-settings-box")?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+function openSettingsFromHash(hash) {
+  const match = settingsHash(hash);
+  if (!match) return false;
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  openSettingsAt(match[1]?.slice(1), Boolean(match[1]));
+  return true;
 }
 
 // #m/<id>: opened from a notification. A message that links to this site opens
@@ -1915,9 +1934,9 @@ const transcriptionHost = {
     $("transcribe-connect").hidden = false;
     $("transcribe-mount").hidden = true;
   },
-  openSettings() {
-    showView("settings");
-    $("transcribe-settings-box")?.scrollIntoView({ block: "center", behavior: "smooth" });
+  // section "runpod": at the user's own RunPod key, checked at once if check.
+  openSettings(section, check) {
+    openSettingsAt(section, check);
   },
   showTranscribe() {
     if (state.view !== "transcribe") showView("transcribe");
@@ -2669,7 +2688,7 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
   if (event.data?.type === "open") location.hash = `#m/${encodeURIComponent(event.data.id)}`;
 });
 
-addEventListener("hashchange", openFromHash);
+addEventListener("hashchange", () => openSettingsFromHash(location.hash) || openFromHash());
 
 // Back in front: from Android's settings perhaps, having changed exactly this.
 // The WebView is not always told (no visibilitychange), so the app's own
@@ -2884,7 +2903,7 @@ async function start() {
   if (canTranscribeOnPhone()) {
     shell.ivrit.localTranscriptions().then(({ items }) => items.forEach((item) => transcription.deviceJob(item))).catch(() => {});
   }
-  await openFromHash();
+  if (!openSettingsFromHash(location.hash)) await openFromHash();
   if (shell) await takeShared();
   watchJobs();
   if (location.hash === "#transcribe" || /^#([tfs]\/|admin$)/.test(location.hash)) {
