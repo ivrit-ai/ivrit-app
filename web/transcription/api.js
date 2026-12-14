@@ -97,6 +97,10 @@ export const deleteFolder = here(device.deleteFolder, (id) => call(`/appdata/fol
 export const move = here(device.move, (resultsId, from, to) => call("/appdata/move", { method: "POST", body: { results_id: resultsId, from, to } }));
 export const saveRunpodKey = (key) => call("/runpod_key", { method: "POST", body: { runpod_token: key } });
 export const removeRunpodKey = () => call("/runpod_key", { method: "DELETE" });
+// The key as it is now, with the failure it last refused a job with ({refused}).
+export const runpodKeyStatus = () => call("/runpod_key/status");
+// What works and what does not with the saved key, or with one typed and not saved: {checks}.
+export const checkRunpodKey = (key) => call("/runpod_key/check", { method: "POST", body: key ? { runpod_token: key } : {} });
 export const stats = () => call("/stats");
 export const audioUrl = here(device.audioUrl, (resultsId, folder) => inFolder(`/appdata/audio/stream/${encodeURIComponent(resultsId)}`, folder));
 

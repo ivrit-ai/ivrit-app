@@ -945,3 +945,121 @@ button.tr-who::after,
   min-height: 72px;
   resize: vertical;
 }
+
+/* ---------- Settings: the user's own RunPod key, and its check ---------- */
+
+#tr-runpod {
+  border-radius: var(--radius-sm);
+  scroll-margin-top: calc(var(--bar-h) + 12px);
+}
+
+#tr-runpod.flash {
+  animation: flash 1.6s ease-out;
+}
+
+.tr-key-check:empty {
+  display: none;
+}
+
+.tr-key-check-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-key-check-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.tr-key-check-list .sub {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* ok ✓, problem ✕, warning !, skipped – : the mark carries a sign, not only a colour */
+.tr-key-check-list .mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.tr-key-check-list [data-state="ok"] .mark {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.tr-key-check-list [data-state="ok"] .mark::before {
+  content: "✓";
+}
+
+.tr-key-check-list [data-state="problem"] .mark {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+.tr-key-check-list [data-state="problem"] .mark::before {
+  content: "✕";
+}
+
+.tr-key-check-list [data-state="warning"] .mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tr-key-check-list [data-state="warning"] .mark::before {
+  content: "!";
+}
+
+.tr-key-check-list [data-state="skipped"] {
+  color: var(--muted);
+}
+
+.tr-key-check-list [data-state="skipped"] .mark {
+  border: 1px solid var(--line);
+}
+
+.tr-key-check-list [data-state="skipped"] .mark::before {
+  content: "–";
+}
+
+/* How to make a key that works: RunPod's steps, the one most often missed set apart. */
+.tr-key-guide {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.tr-key-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.tr-key-guide ol {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding-inline-start: 22px;
+}
+
+.tr-key-guide li a {
+  margin-inline-start: 6px;
+}
+
+.tr-key-guide li.key {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  font-weight: 600;
+}

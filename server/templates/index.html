@@ -3460,7 +3460,7 @@
             const response = await fetch("/balance")
             const data = await response.json()
 
-            if (response.ok && data.clientBalance !== "N/A") {
+            if (response.ok && typeof data.clientBalance === "number") {
               const formattedBalance = parseFloat(data.clientBalance).toFixed(2)
               balanceAmount.textContent = `$${formattedBalance}`
               balanceAmount.className = "balance-amount"

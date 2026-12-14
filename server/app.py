@@ -476,6 +476,25 @@ def runpod_key_status(session: Optional[dict]) -> dict:
     }
 
 
+# Failures the user's own RunPod key is to blame for: the failed file offers Settings'
+# RunPod section, and the next upload on that key is warned of (runpod_key_refusals).
+RUNPOD_KEY_FAILURES = ("errorRunpodKeyRefused", "errorRunpodEndpointNotFound")
+
+
+def runpod_key_hash(runpod_token: str) -> str:
+    """Which key a refusal was on, without keeping the key."""
+    return hashlib.sha256(runpod_token.encode()).hexdigest()
+
+
+async def runpod_key_refusal(session: Optional[dict]) -> Optional[str]:
+    """The failure (an i18n key) the session's RunPod key last failed a job with, until
+    a job on it succeeds or the key is saved again or removed; None if it did not."""
+    runpod_token = session["runpod_token"] if session else ""
+    if not runpod_token:
+        return None
+    return await db.get_runpod_refusal(session["user_email"], runpod_key_hash(runpod_token))
+
+
 async def require_google_login(request: Request):
     """Ensure the current request belongs to a signed-in Google user.
 
@@ -2849,47 +2868,37 @@ async def authorize(request: Request):
     auth_cookies.write_oauth_state(response, state)
     return response
 
-async def get_max_serverless_concurrency(api_key: str) -> Optional[int]:
-    """Get maximum serverless concurrency from RunPod"""
-    # REST v2 exposes no account concurrency limit (as of 2026-08-18), so this stays on GraphQL.
+async def runpod_account_get(api_key: str, path: str):
+    """GET one of REST v2's account answers (billing/balance, account/limits): (HTTP
+    status, JSON body), or (None, None) when RunPod could not be reached."""
     if in_local_mode:
         raise RuntimeError("RunPod endpoint functions are not available in local mode")
-    GRAPHQL_URL = "https://api.runpod.io/graphql"
-    GRAPHQL_HEADERS = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}"
-    }
-    
-    query = """
-    query {
-        myself {
-            maxServerlessConcurrency
-        }
-    }
-    """
-    
     try:
         timeout = aiohttp.ClientTimeout(total=10.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                GRAPHQL_URL, 
-                headers=GRAPHQL_HEADERS, 
-                json={"query": query}
-            ) as response:
-                response.raise_for_status()
-                
-                data = await response.json()
-                if "errors" in data:
-                    logger.error(f"GraphQL Error: {data['errors']}")
-                    return None
-                    
-                max_concurrency = data["data"]["myself"]["maxServerlessConcurrency"]
-                log_message(f"Max serverless concurrency: {max_concurrency}")
-                return max_concurrency
-            
-    except aiohttp.ClientError as e:
-        logger.error(f"Error fetching max serverless concurrency: {e}")
+            headers = {"Authorization": f"Bearer {api_key}"}
+            async with session.get(f"{RUNPOD_V2_URL}/{path}", headers=headers) as response:
+                if response.status >= 400:
+                    error_body = await response.text()
+                    logger.error(f"Error reading RunPod {path}: HTTP {response.status}: {error_body[:2000]}")
+                    return response.status, None
+                return response.status, await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        logger.error(f"Error reading RunPod {path}: {e!r}")
+        return None, None
+
+
+async def get_max_serverless_concurrency(api_key: str) -> Optional[float]:
+    """The account's cap on the sum of its endpoints' max workers (REST v2 account/limits'
+    serverlessWorkers), math.inf when it has none, None when it cannot be read
+    (organizations answer 403)."""
+    status, data = await runpod_account_get(api_key, "account/limits")
+    limit = (data or {}).get("serverlessWorkers") if status == 200 else None
+    if not isinstance(limit, dict):
         return None
+    max_concurrency = math.inf if limit.get("limit") is None else limit["limit"]
+    log_message(f"Max serverless concurrency: {max_concurrency}")
+    return max_concurrency
 
 async def list_runpod_endpoints(api_key: str) -> Optional[list]:
     """List all serverless endpoints using REST API v2"""
@@ -2951,51 +2960,24 @@ async def get_current_worker_usage(api_key: str) -> Optional[int]:
     return total_workers
 
 async def check_runpod_balance(api_key: str) -> Optional[dict]:
-    """Check RunPod balance using GraphQL API"""
-    # REST v2 exposes no account balance (as of 2026-08-18), so this stays on GraphQL.
-    if in_local_mode:
-        raise RuntimeError("RunPod endpoint functions are not available in local mode")
-    GRAPHQL_URL = "https://api.runpod.io/graphql"
-    GRAPHQL_HEADERS = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}"
-    }
-    
-    query = """
-    query {
-        myself {
-            clientBalance
-            currentSpendPerHr
-            spendLimit
-        }
-    }
-    """
-    
-    try:
-        timeout = aiohttp.ClientTimeout(total=10.0)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                GRAPHQL_URL, 
-                headers=GRAPHQL_HEADERS, 
-                json={"query": query}
-            ) as response:
-                response.raise_for_status()
-                
-                data = await response.json()
-                if "errors" in data:
-                    logger.error(f"GraphQL Error: {data['errors']}")
-                    return None
-                    
-                balance_info = data["data"]["myself"]
-                return {
-                    "clientBalance": balance_info.get('clientBalance', 'N/A'),
-                    "currentSpendPerHr": balance_info.get('currentSpendPerHr', 'N/A'),
-                    "spendLimit": balance_info.get('spendLimit', 'N/A')
-                }
-            
-    except aiohttp.ClientError as e:
-        logger.error(f"Error checking RunPod balance: {e}")
+    """The account's balance (REST v2 billing/balance) and hourly spend against its limit
+    (account/limits, None where it cannot be read): {clientBalance, billingMode,
+    currentSpendPerHr, spendLimit}. An organization with no billing account of its own
+    (404) has clientBalance None. None when the key cannot read the balance at all."""
+    status, balance = await runpod_account_get(api_key, "billing/balance")
+    if status == 404:
+        balance = {"balanceAmount": None, "billingMode": None}
+    elif status != 200 or not isinstance(balance, dict):
         return None
+    status, limits = await runpod_account_get(api_key, "account/limits")
+    spend = (limits or {}).get("spendRate") if status == 200 else None
+    spend = spend if isinstance(spend, dict) else {}
+    return {
+        "clientBalance": balance.get("balanceAmount"),
+        "billingMode": balance.get("billingMode"),
+        "currentSpendPerHr": spend.get("current"),
+        "spendLimit": spend.get("limit"),
+    }
 
 async def find_runpod_endpoint(api_key: str) -> Optional[dict]:
     """Find the autogenerated endpoint using REST API v2"""
@@ -3670,7 +3652,11 @@ async def save_runpod_key(request: Request):
 
     session = {**get_session(request), "runpod_token": runpod_token, "runpod_key_load_failed": False}
     log_message(f"{user_email}: Stored RunPod key")
-    response = JSONResponse({**runpod_key_status(session), "needs_wait": endpoint_result["needs_wait"]})
+    # A key saved again (a new one, or the same one with its permissions mended) starts afresh.
+    await db.clear_runpod_refusal(user_email)
+    response = JSONResponse(
+        {**runpod_key_status(session), "refused": None, "needs_wait": endpoint_result["needs_wait"]}
+    )
     auth_cookies.write_session(response, session)
     return response
 
@@ -3696,9 +3682,219 @@ async def delete_runpod_key(request: Request):
 
     session = {**get_session(request), "runpod_token": "", "runpod_key_load_failed": False}
     log_message(f"{user_email}: Removed RunPod key")
-    response = JSONResponse(runpod_key_status(session))
+    await db.clear_runpod_refusal(user_email)
+    response = JSONResponse({**runpod_key_status(session), "refused": None})
     auth_cookies.write_session(response, session)
     return response
+
+
+@app.get("/runpod_key/status", dependencies=[Depends(require_google_login)])
+async def get_runpod_key_status(request: Request):
+    """The RunPod key's status as it is now, refusal included: asked before an upload,
+    since the page's copy predates any job that failed since."""
+    session = get_session(request)
+    return JSONResponse({**runpod_key_status(session), "refused": await runpod_key_refusal(session)})
+
+
+# RunPod's keys are letters, digits, "_" and "-"; new ones start rpa_, older ones
+# (still accepted) do not. Their length is not documented, so it is not checked.
+RUNPOD_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+# What a RunPod answer's status says about the key check's call, beyond what each check reads.
+RUNPOD_CHECK_REASONS = {None: "unreachable", 401: "rejected", 403: "forbidden", 404: "missing"}
+# REST v2's 403 for a key without a permission names it: "this token does not grant
+# billing:read". The key's Developer API section grants these, a row and Read or Write each.
+RUNPOD_MISSING_SCOPE = re.compile(r"does not grant ([a-z]+):(read|write)")
+
+
+def runpod_missing_scope(data) -> Optional[dict]:
+    """The permission a REST v2 403 says the key lacks ({"scope", "access"}), or None."""
+    detail = (data or {}).get("detail") if isinstance(data, dict) else None
+    match = RUNPOD_MISSING_SCOPE.search(detail) if isinstance(detail, str) else None
+    return {"scope": match.group(1), "access": match.group(2)} if match else None
+
+
+async def runpod_call(session: aiohttp.ClientSession, method: str, url: str, api_key: str, body: Optional[dict]):
+    """One call to RunPod for the key check: (HTTP status, JSON body or None), or
+    (None, None) when RunPod could not be reached."""
+    try:
+        async with session.request(
+            method, url, headers={"Authorization": f"Bearer {api_key}"}, json=body
+        ) as response:
+            try:
+                data = await response.json(content_type=None)
+            except ValueError:
+                data = None
+            return response.status, data
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        logger.warning(f"RunPod key check: {method} {url} failed: {e!r}")
+        return None, None
+
+
+async def diagnose_runpod_key(api_key: str) -> list:
+    """What works and what does not with a RunPod key, as Settings' key check shows it:
+    one entry a check, in order, each {"check", "state"} plus what it found, state "ok",
+    "problem" (transcribing fails until it is fixed), "warning" (it works, with a catch)
+    or "skipped" (an earlier problem leaves nothing to check). Reads only: nothing in
+    the user's RunPod account is made, changed or queued. The job probe is the empty
+    /run POST of wait_for_endpoint_unpaused, which never queues a job."""
+    checks = []
+    names = ["format", "accepted", "balance", "limits", "endpoints", "endpoint", "workers", "submit", "health"]
+
+    def add(check: str, state: str, found: dict):
+        checks.append({"check": check, "state": state, **found})
+
+    def rest_skipped():
+        for name in names[len(checks):]:
+            add(name, "skipped", {})
+        return checks
+
+    if not RUNPOD_KEY_PATTERN.fullmatch(api_key):
+        add("format", "problem", {})
+        return rest_skipped()
+    legacy = not api_key.startswith("rpa_")
+    add("format", "warning" if legacy else "ok", {"reason": "legacy" if legacy else None})
+
+    timeout = aiohttp.ClientTimeout(total=10.0)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        # REST v2's balance (scope billing:read): 401 is a key RunPod does not know, 403
+        # one it knows that may not read billing, which saving a key here needs, 404 an
+        # organization with no billing account of its own.
+        status, data = await runpod_call(session, "GET", f"{RUNPOD_V2_URL}/billing/balance", api_key, None)
+        if status is None:
+            add("accepted", "warning", {"reason": "unreachable"})
+            return rest_skipped()
+        if status == 401:
+            add("accepted", "problem", {"reason": "rejected"})
+            return rest_skipped()
+        if status not in (200, 403, 404):
+            add("accepted", "warning", {"reason": "status", "status": status})
+        else:
+            add("accepted", "ok", {})
+
+        balance = (data or {}).get("balanceAmount") if status == 200 else None
+        if status == 403:
+            missing = runpod_missing_scope(data)
+            add("balance", "problem", {"reason": "scope", **missing} if missing else {"reason": "forbidden"})
+        elif status == 404:
+            add("balance", "ok", {"reason": "organization"})
+        elif not isinstance(balance, (int, float)):
+            add("balance", "skipped", {})
+        elif (data or {}).get("billingMode") == "POSTPAID":
+            # Invoiced: a low balance does not stop it.
+            add("balance", "ok", {"balance": balance, "reason": "postpaid"})
+        else:
+            # A prepaid account at zero starts no workers: jobs wait in the queue for good.
+            add("balance", "problem" if balance <= 0 else "warning" if balance < 1 else "ok", {"balance": balance})
+
+        # The hourly spend cap a new worker is checked against (scope account:read).
+        status, data = await runpod_call(session, "GET", f"{RUNPOD_V2_URL}/account/limits", api_key, None)
+        spend = (data or {}).get("spendRate") if status == 200 else None
+        missing = runpod_missing_scope(data) if status == 403 else None
+        if missing:
+            # Without it the server cannot size the endpoint's workers (it falls back to 2).
+            add("limits", "warning", {"reason": "scope", **missing})
+        elif not isinstance(spend, dict) or not isinstance(spend.get("current"), (int, float)):
+            # An organization's limits are not available (403 with no permission named).
+            add("limits", "skipped", {})
+        elif isinstance(spend.get("limit"), (int, float)) and spend["current"] >= spend["limit"]:
+            add("limits", "problem", {"current": spend["current"], "limit": spend["limit"], "reason": "spendRate"})
+        else:
+            add("limits", "ok", {"current": spend["current"], "limit": spend.get("limit"),
+                                 "reason": None if isinstance(spend.get("limit"), (int, float)) else "unlimited"})
+
+        status, data = await runpod_call(session, "GET", f"{RUNPOD_V2_URL}/serverless", api_key, None)
+        if status != 200 or not isinstance((data or {}).get("endpoints"), list):
+            missing = runpod_missing_scope(data) if status == 403 else None
+            reason = RUNPOD_CHECK_REASONS.get(status, "status")
+            found = {"reason": "scope", **missing} if missing else {"reason": reason}
+            add("endpoints", "warning" if status is None else "problem", {**found, "status": status})
+            return rest_skipped()
+        add("endpoints", "ok", {"count": len(data["endpoints"])})
+
+        # The one the server made in the user's account (find_runpod_endpoint's).
+        ours = re.compile(r"autogenerated-endpoint-transcribe-ivrit-ai-\d{8}")
+        endpoint = next((e for e in data["endpoints"] if ours.match(e.get("name") or "")), None)
+        if endpoint is None:
+            add("endpoint", "problem", {"reason": "missing"})
+            return rest_skipped()
+        template_id = os.environ.get("RUNPOD_TEMPLATE_ID")
+        template = None
+        missing = None
+        if template_id:
+            template_url = f"{RUNPOD_V2_URL}/templates/{template_id}"
+            status, template = await runpod_call(session, "GET", template_url, api_key, None)
+            # Each upload reads the template to keep the endpoint current: without it, refused.
+            missing = runpod_missing_scope(template) if status == 403 else None
+            if status != 200:
+                template = None
+        outdated = bool(template and template.get("image") and template["image"] != endpoint.get("image"))
+        if missing:
+            add("endpoint", "problem", {"name": endpoint.get("name"), "reason": "scope", **missing})
+        else:
+            add("endpoint", "warning" if outdated else "ok",
+                {"name": endpoint.get("name"), "reason": "outdated" if outdated else None})
+
+        workers_max = (endpoint.get("workers") or {}).get("max")
+        paused = workers_max == 0
+        add("workers", "warning" if paused else "ok", {"max": workers_max, "reason": "paused" if paused else None})
+
+        jobs_url = f"{RUNPOD_JOBS_URL}/{endpoint['id']}"
+        status, _ = await runpod_call(session, "POST", f"{jobs_url}/run", api_key, None)
+        if status == 400:
+            add("submit", "ok", {})
+        elif status == 409:
+            add("submit", "warning", {"reason": "paused"})
+        else:
+            # 403 from a key RunPod knows: its Serverless endpoints section allows nothing (the
+            # Developer API alone sets endpoints up but sends no job), or the endpoint is
+            # another account's or team's; 404: the gateway has no such endpoint.
+            reason = RUNPOD_CHECK_REASONS.get(status, "status")
+            add("submit", "warning" if status is None else "problem", {"reason": reason, "status": status})
+
+        status, data = await runpod_call(session, "GET", f"{jobs_url}/health", api_key, None)
+        if status == 403:
+            # The job gateway (api.runpod.ai) is the key's Serverless endpoints section.
+            add("health", "problem", {"reason": "forbidden", "status": status})
+        elif status != 200 or not isinstance(data, dict):
+            add("health", "warning", {"reason": "unreachable" if status is None else "status", "status": status})
+        else:
+            workers = data.get("workers") or {}
+            jobs = data.get("jobs") or {}
+            found = {
+                "idle": workers.get("idle", 0), "running": workers.get("running", 0),
+                "throttled": workers.get("throttled", 0), "unhealthy": workers.get("unhealthy", 0),
+                "inQueue": jobs.get("inQueue", 0), "inProgress": jobs.get("inProgress", 0),
+            }
+            # Workers RunPod holds back for want of a free GPU, and none running: a job waits.
+            waiting = found["throttled"] and not (found["idle"] or found["running"])
+            add("health", "warning" if waiting or found["unhealthy"] else "ok",
+                {**found, "reason": "throttled" if waiting else "unhealthy" if found["unhealthy"] else None})
+    return checks
+
+
+@app.post("/runpod_key/check", dependencies=[Depends(require_google_login)])
+async def check_runpod_key(request: Request):
+    """Settings' key check: what works and what does not with the saved RunPod key, or
+    with one typed in and not saved yet (the body's runpod_token). The key itself is
+    neither logged nor sent back."""
+    if in_local_mode:
+        raise HTTPException(status_code=400, detail="RunPod keys are not available in local mode")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    typed = ((body or {}).get("runpod_token") or "").strip() if isinstance(body, dict) else ""
+    runpod_token = typed or get_session_runpod_token(request)
+    if not runpod_token:
+        return JSONResponse(
+            {"error": "errorMissingRunpodToken", "i18n_key": "errorMissingRunpodToken"}, status_code=400
+        )
+    checks = await diagnose_runpod_key(runpod_token)
+    log_message(
+        f"{get_user_email(request)}: RunPod key check ({'typed' if typed else 'saved'}): "
+        + ", ".join(f"{c['check']}={c['state']}" + (f"/{c['reason']}" if c.get("reason") else "") for c in checks)
+    )
+    return JSONResponse({"checks": checks})
 
 @app.get("/login/authorized")
 async def authorized(request: Request, code: str = None, state: str = None, error: str = None):
@@ -4852,6 +5048,33 @@ async def record_unfinished_job(job_desc, status):
     )
 
 
+def job_failure_reason(job_desc, error: Exception) -> str:
+    """The i18n key for a transcription that raised error: the user's own RunPod key
+    refused (RunPod's 401 or 403, which retrying never mends), else the general one."""
+    if (
+        job_desc.uses_custom_runpod
+        and isinstance(error, aiohttp.ClientResponseError)
+        and error.status in (401, 403)
+    ):
+        return "errorRunpodKeyRefused"
+    return "errorTranscriptionFailed"
+
+
+async def note_runpod_key_outcome(job_desc, delivered: bool, failure_reason: Optional[str]):
+    """Remember a job on the user's own key that failed for the key's sake, so the next
+    upload on that key is warned of; forget it once a job on the key succeeds. Never
+    raises (transcribe_job's cleanup path)."""
+    try:
+        key_hash = runpod_key_hash(job_desc.runpod_token)
+        if delivered:
+            if await db.get_runpod_refusal(job_desc.user_email, key_hash):
+                await db.clear_runpod_refusal(job_desc.user_email)
+        elif failure_reason in RUNPOD_KEY_FAILURES:
+            await db.set_runpod_refusal(job_desc.user_email, key_hash, failure_reason, int(time.time()))
+    except Exception as e:
+        logger.error(f"Could not note the RunPod key outcome of job {job_desc.id}: {e!r}")
+
+
 async def handle_failed_job(job_desc, consumed_seconds, failure_reason):
     """Make good on a job that never delivered a transcript.
 
@@ -4929,7 +5152,7 @@ async def handle_failed_job(job_desc, consumed_seconds, failure_reason):
         logger.error(f"Failed to record failed job {job_desc.id} in TOC: {e}")
 
 
-async def notify_job_finished(job_desc, status, results_id):
+async def notify_job_finished(job_desc, status, results_id, failure_reason):
     """Tell the user a job finished ("completed" or "failed"): in the app's inbox,
     and by web push to browsers registered with this server.
 
@@ -4941,7 +5164,7 @@ async def notify_job_finished(job_desc, status, results_id):
     if job_desc.get("shared_id"):
         return
     await asyncio.gather(
-        notify_inbox(job_desc, status, results_id),
+        notify_inbox(job_desc, status, results_id, failure_reason),
         push_job_finished(job_desc, status, results_id),
     )
 
@@ -4952,12 +5175,35 @@ INBOX_TEXT = {
     "he": {"completed": "התמלול מוכן", "failed": "התמלול לא הצליח"},
     "en": {"completed": "Transcript ready", "failed": "Transcription failed"},
 }
+# Why it failed, under the file's name: as the app says it on the failed file
+# (web/transcription/strings.js). A reason not here leaves the name alone.
+INBOX_FAILURE_TEXT = {
+    "he": {
+        "errorRunpodKeyRefused": "RunPod דחה את התמלול עם המפתח שלך: למפתח אין הרשאה לשלוח עבודות (ב-RunPod, בקטע Serverless endpoints של המפתח, אפשרו Read ו-Write), או שהוא בוטל. בדקו אותו בהגדרות, או הסירו אותו כדי לתמלל דרך ivrit.ai.",
+        "errorRunpodEndpointNotFound": "לא נמצא endpoint בחשבון ה-RunPod שלך. בדקו את מפתח ה-RunPod בהגדרות.",
+        "errorDriveStorageFull": "ה-Google Drive שלך מלא, ולכן לא ניתן לשמור את התמלול. פנו מקום ונסו שוב.",
+        "errorMediaLost": "הקובץ לא נשמר אצלנו עד שהגיע תורו. שלחו אותו שוב.",
+        "errorTranscriptionFailed": "שירות התמלול לא הצליח לעבד את הקובץ. נסו לשלוח אותו שוב.",
+        "errorTranscriptionTimeout": "התמלול נמשך זמן רב מדי והופסק. נסו לשלוח את הקובץ שוב.",
+        "errorTranscriptSaveFailed": "התמלול הסתיים, אבל לא ניתן היה לשמור אותו ב-Google Drive. נסו לשלוח את הקובץ שוב.",
+    },
+    "en": {
+        "errorRunpodKeyRefused": "RunPod refused the job with your key: it isn't allowed to send jobs (in RunPod, allow Read and Write in the key's Serverless endpoints section), or it was revoked. Check it in Settings, or remove it to transcribe through ivrit.ai.",
+        "errorRunpodEndpointNotFound": "No endpoint was found in your RunPod account. Check your RunPod key in Settings.",
+        "errorDriveStorageFull": "Your Google Drive is full, so the transcript cannot be saved. Please free up space and try again.",
+        "errorMediaLost": "The file was lost before its turn came. Please send it again.",
+        "errorTranscriptionFailed": "The transcription service could not process this file. Please send it again.",
+        "errorTranscriptionTimeout": "Transcription took too long and was stopped. Please send the file again.",
+        "errorTranscriptSaveFailed": "The transcript was ready but could not be saved to your Google Drive. Please send the file again.",
+    },
+}
 
 
-async def notify_inbox(job_desc, status, results_id):
+async def notify_inbox(job_desc, status, results_id, failure_reason):
     """A message in the user's inbox, through Communicator, that opens the
-    transcript (or, on a failure, the folder it was going to). Deduped by job, so a
-    retry after a restart sends nothing more."""
+    transcript (or, on a failure, the folder it was going to, or Settings' RunPod
+    section when the user's own key is to blame), with why it failed under the
+    file's name. Deduped by job, so a retry after a restart sends nothing more."""
     if not COMMUNICATOR_SOURCE_KEY or not APP_SITE:
         return
     lang = "he" if (job_desc.get("language") or "he") in ("he", "yi") else "en"
@@ -4967,12 +5213,16 @@ async def notify_inbox(job_desc, status, results_id):
         url = None
     elif status == "completed" and results_id:
         url = f"{base}/#t/{quote(results_id, safe='')}" + (f"?f={quote(folder, safe='')}" if folder else "")
+    elif failure_reason in RUNPOD_KEY_FAILURES:
+        url = f"{base}/#settings/runpod"
     else:
         url = f"{base}/#f/{quote(folder, safe='')}" if folder else f"{base}/#transcribe"
     message = {
         "email": job_desc.user_email,
         "title": INBOX_TEXT[lang].get(status, INBOX_TEXT[lang]["failed"]),
-        "body": job_desc.get("filename") or None,
+        "body": "\n".join(
+            filter(None, [job_desc.get("filename"), INBOX_FAILURE_TEXT[lang].get(failure_reason or "")])
+        ) or None,
         "url": url,
         "kind": f"transcript-{status}",
         "lang": lang,
@@ -5414,15 +5664,15 @@ async def transcribe_job(job_desc, hub_entry=None):
             )
             if not results_id:
                 failure_reason = "errorTranscriptSaveFailed"
-                await notify_job_finished(job_desc, "failed", None)
+                await notify_job_finished(job_desc, "failed", None, failure_reason)
                 return
             transcript_delivered = True
-            await notify_job_finished(job_desc, "completed", results_id)
+            await notify_job_finished(job_desc, "completed", results_id, None)
         except DriveStorageFullError as e:
             await db.incr_stat("gdrive_error_storage_full", 1)
             logger.error(f"Drive full, cannot store transcription for {job_id}: {e}")
             failure_reason = "errorDriveStorageFull"
-            await notify_job_finished(job_desc, "failed", None)
+            await notify_job_finished(job_desc, "failed", None, failure_reason)
         except Exception as e:
             await db.incr_stat(
                 "gdrive_error_toc_download" if "download" in str(e).lower() else "gdrive_error_toc_upload", 1
@@ -5430,7 +5680,7 @@ async def transcribe_job(job_desc, hub_entry=None):
             logger.error(f"Failed to upload transcription for {job_id}: {e}")
             # The transcript never reached the user's library, so it failed for them.
             failure_reason = "errorTranscriptSaveFailed"
-            await notify_job_finished(job_desc, "failed", None)
+            await notify_job_finished(job_desc, "failed", None, failure_reason)
     except TimeoutError as e:
         await db.incr_stat("job_timeouts", 1)
         if job_desc.job_type == PRIVATE:
@@ -5439,14 +5689,14 @@ async def transcribe_job(job_desc, hub_entry=None):
         failure_reason = "errorTranscriptionTimeout"
         await emit_upload_error(job_id, failure_reason)
         await record_unfinished_job(job_desc, "timeout")
-        await notify_job_finished(job_desc, "failed", None)
+        await notify_job_finished(job_desc, "failed", None, failure_reason)
     except Exception as e:
         log_message(f"Error in transcription job {job_id}: {str(e)}")
         # A cause named before the error was raised (no RunPod endpoint) is kept.
-        failure_reason = failure_reason or "errorTranscriptionFailed"
+        failure_reason = failure_reason or job_failure_reason(job_desc, e)
         await emit_upload_error(job_id, failure_reason)
         await record_unfinished_job(job_desc, "failed")
-        await notify_job_finished(job_desc, "failed", None)
+        await notify_job_finished(job_desc, "failed", None, failure_reason)
     finally:
         try:
             # Clean up transcription progress tracking
@@ -5470,6 +5720,8 @@ async def transcribe_job(job_desc, hub_entry=None):
             job_desc.outcome = ("done", None) if transcript_delivered else ("failed", failure_reason or "failed")
             if not transcript_delivered:
                 await handle_failed_job(job_desc, consumed_seconds, failure_reason)
+            if job_desc.uses_custom_runpod:
+                await note_runpod_key_outcome(job_desc, transcript_delivered, failure_reason)
         # The job thread will terminate itself in the next iteration of the transcribe_job function
 
 
@@ -5689,7 +5941,7 @@ async def run_granted(job_desc, entry: dict):
             # neither RunPod nor an edge had it: the user has to send it again.
             log_message(f"{job_desc.user_email}: file for job {job_id} is gone; failing it")
             await record_unfinished_job(job_desc, "failed")
-            await notify_job_finished(job_desc, "failed", None)
+            await notify_job_finished(job_desc, "failed", None, "errorMediaLost")
             await handle_failed_job(job_desc, 0, "errorMediaLost")
             outcome = ("failed", "media_lost")
         else:
@@ -5829,7 +6081,7 @@ if APP_SITE:
             "signedIn": True,
             "email": current["user_email"],
             "localOnly": await db.get_local_only(current["user_email"]),
-            "runpodKeyStatus": runpod_key_status(current),
+            "runpodKeyStatus": {**runpod_key_status(current), "refused": await runpod_key_refusal(current)},
             "quotaIncreaseUrl": QUOTA_INCREASE_URL,
         }, headers={"Cache-Control": "no-store"})
         if renewed:

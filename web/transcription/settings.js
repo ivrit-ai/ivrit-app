@@ -2,11 +2,19 @@
 // browser or phone (ivrit.ai's servers, or here for Hebrew), transcribing on the
 // user's devices only, the model the phone does it with (where it can run ivrit.ai's Turbo
 // model), the user's own RunPod key (no weekly limit, more languages; kept
-// encrypted in their Drive, never shown again), its balance, and Stats for Nerds.
+// encrypted in their Drive, never shown again), its balance, a check of what works
+// with it and what does not, and Stats for Nerds.
 
 import * as api from "./api.js";
 import * as local from "./local/local.js";
 import { serverError, setLanguage, tr } from "./strings.js";
+
+// Settings opened at the RunPod key (a failed file's button, a notification's link):
+// scrolled to it once drawn, and checked at once when asked.
+let focusRunpod = null; // null, or {check}
+export function focus(section, check) {
+  focusRunpod = section === "runpod" ? { check: Boolean(check) } : null;
+}
 
 export async function render(box, host, onChange) {
   const { el } = host;
@@ -76,10 +84,10 @@ export async function render(box, host, onChange) {
   const balance = el("span", { class: "muted" });
   const input = el("input", { class: "tr-input", type: "password", autocomplete: "off", placeholder: tr("runpodKeyPlaceholder"), dir: "ltr" });
   const save = el("button", { class: "btn primary small", type: "submit", text: tr("save") });
-  const form = el("form", { class: "stack" }, [
-    whereBox,
-    onDeviceBox,
-    phoneModelBox,
+  const checked = el("div", { class: "tr-key-check", "aria-live": "polite" });
+  const check = el("button", { class: "btn small", type: "button", text: tr("runpodCheck"), hidden: !status.has_key, onclick: () => checkKey(host, input.value.trim(), checked) });
+  input.addEventListener("input", () => (check.hidden = !status.has_key && !input.value.trim()));
+  const runpodBox = el("div", { class: "stack", id: "tr-runpod" }, [
     el("p", { class: "muted", text: tr("runpodHelpText") }),
     status.has_key
       ? el("div", { class: "row spread" }, [
@@ -98,8 +106,17 @@ export async function render(box, host, onChange) {
       : null,
     status.load_failed ? el("p", { class: "muted", text: tr("runpodKeyLoadFailed") }) : null,
     status.has_key ? balance : null,
+    keyGuide(host, !status.has_key),
     el("div", { class: "row" }, [input, save]),
+    el("div", { class: "row" }, [check]),
+    checked,
     el("a", { href: "https://youtu.be/xr8RQRFERLs", target: "_blank", rel: "noopener", class: "muted", text: tr("runpodHelpWatch") }),
+  ]);
+  const form = el("form", { class: "stack" }, [
+    whereBox,
+    onDeviceBox,
+    phoneModelBox,
+    runpodBox,
     el("div", { class: "row" }, [el("a", { class: "btn quiet small", href: "#t/stats", text: "Stats for Nerds" })]),
   ]);
   form.addEventListener("submit", async (e) => {
@@ -111,18 +128,86 @@ export async function render(box, host, onChange) {
       const next = await api.saveRunpodKey(key);
       host.toast(tr("runpodSettingsSaved") + (next.needs_wait ? ` ${tr("runpodEndpointWait")}` : ""));
       onChange?.({ ...boot, runpodKeyStatus: next });
+      // Saved is not yet working: checked at once, as drawn again.
+      focus("runpod", true);
       render(box, host, onChange);
     } catch (err) {
       host.toast(serverError(err.data, "errorRunpodKeySaveFailed"));
       save.disabled = false;
+      // Refused by RunPod, or its endpoint not set up: the check says what is missing.
+      if (["errorRunpodKeyVerifyFailed", "errorEndpointCheckFailed"].includes(err.data?.i18n_key)) checkKey(host, key, checked);
     }
   });
   box.replaceChildren(form);
+  if (focusRunpod) {
+    const { check: now } = focusRunpod;
+    focusRunpod = null;
+    runpodBox.scrollIntoView({ block: "start", behavior: "smooth" });
+    runpodBox.classList.add("flash");
+    if (now && status.has_key) checkKey(host, "", checked);
+  }
   if (status.has_key) {
     api.balance().then((b) => {
-      balance.textContent = typeof b.clientBalance === "number" ? tr("balanceLine", { amount: `$${b.clientBalance.toFixed(2)}` }) : tr("balanceLoadingError");
+      // null: an organization's key, billed through it with no balance of its own.
+      balance.textContent = typeof b.clientBalance === "number" ? tr("balanceLine", { amount: `$${b.clientBalance.toFixed(2)}` })
+        : b.clientBalance === null ? "" : tr("balanceLoadingError");
     }, () => (balance.textContent = tr("balanceLoadingError")));
   }
+}
+
+// How to make a key that works, step by step in RunPod's console (as of December 2026):
+// open while no key is saved. A key needs both its Developer API section (setting the
+// endpoint up) and its Serverless endpoints section (sending it jobs).
+const RUNPOD_GUIDE = [
+  { text: "runpodGuide1", href: "https://console.runpod.io/", label: "console.runpod.io" },
+  { text: "runpodGuide2", href: "https://console.runpod.io/user/billing", label: "Billing" },
+  { text: "runpodGuide3", href: "https://console.runpod.io/user/credentials", label: "Credentials" },
+  { text: "runpodGuide4" },
+  { text: "runpodGuide5", key: true },
+  { text: "runpodGuide6" },
+];
+// The Developer API section's rows, by the scope RunPod's refusal names.
+const RUNPOD_SCOPES = { billing: "Billing", account: "Account", serverless: "Serverless", templates: "Templates" };
+
+function keyGuide({ el }, open) {
+  return el("details", { class: "tr-key-guide", open }, [
+    el("summary", { text: tr("runpodGuideTitle") }),
+    el("ol", {}, RUNPOD_GUIDE.map((step) => el("li", { class: step.key ? "key" : null }, [
+      el("span", { text: tr(step.text) }),
+      step.href ? el("a", { href: step.href, target: "_blank", rel: "noopener", dir: "ltr", text: step.label }) : null,
+    ]))),
+  ]);
+}
+
+// What works with the key and what does not (server: diagnose_runpod_key): the key
+// typed in, if any, else the saved one; a line a check, each with what to do.
+async function checkKey(host, typed, box) {
+  const { el } = host;
+  box.replaceChildren(el("p", { class: "muted", text: tr("runpodChecking") }));
+  let checks;
+  try {
+    ({ checks } = await api.checkRunpodKey(typed || null));
+  } catch (err) {
+    box.replaceChildren(el("p", { class: "notice", text: serverError(err.data, "runpodCheckFailed") }));
+    return;
+  }
+  const problems = checks.some((c) => c.state === "problem");
+  const line = (c) => {
+    if (c.state === "skipped") return tr("runpodCheck_skipped");
+    const money = (amount) => (typeof amount === "number" ? `$${amount.toFixed(2)}` : "");
+    const vars = { ...c, balance: money(c.balance), current: money(c.current), limit: money(c.limit) };
+    // A permission the key's Developer API section lacks, by its row and box in RunPod's own words.
+    if (c.reason === "scope") return tr("runpodCheck_scope", { resource: RUNPOD_SCOPES[c.scope] || c.scope, access: c.access === "write" ? "Write" : "Read" });
+    return tr(c.reason ? `runpodCheck_${c.check}_${c.reason}` : `runpodCheck_${c.check}_${c.state}`, vars);
+  };
+  box.replaceChildren(
+    typed ? el("p", { class: "muted", text: tr("runpodCheckTyped") }) : null,
+    el("p", { class: problems ? "notice" : "muted", text: tr(problems ? "runpodCheckProblems" : "runpodCheckAllGood") }),
+    el("ul", { class: "tr-key-check-list" }, checks.map((c) => el("li", { "data-state": c.state }, [
+      el("span", { class: "mark", "aria-hidden": "true" }),
+      el("span", {}, [el("span", { text: tr(`runpodCheck_${c.check}`) }), el("span", { class: "sub", text: line(c) })]),
+    ]))),
+  );
 }
 
 // The Turbo model the phone transcribes recordings with, in the background (the small

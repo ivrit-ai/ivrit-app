@@ -585,6 +585,10 @@ function glyph() {
   return host.el("span", { class: "avatar tr-glyph", "aria-hidden": "true" }, [host.icon("wave")]);
 }
 
+// Failures the user's own RunPod key is to blame for (server: RUNPOD_KEY_FAILURES):
+// the failed file opens Settings at the key, and checks it.
+const RUNPOD_KEY_FAILURES = ["errorRunpodKeyRefused", "errorRunpodEndpointNotFound"];
+
 function entryCard(entry, index) {
   const { el, icon } = host;
   const ready = entry.status === "Ready";
@@ -613,6 +617,9 @@ function entryCard(entry, index) {
     ready ? el("button", { class: "act", type: "button", onclick: (e) => { e.stopPropagation(); open(); } }, [icon("chevron"), el("span", { text: tr("open") })]) : null,
     ready ? el("button", { class: "act", type: "button", "aria-label": tr("renameFile"), title: tr("renameFile"), onclick: (e) => { e.stopPropagation(); renameEntry(entry); } }, [icon("edit")]) : null,
     ready ? el("button", { class: "act", type: "button", "aria-label": tr("moveTo"), title: tr("moveTo"), onclick: (e) => { e.stopPropagation(); moveEntry(entry); } }, [icon("folder")]) : null,
+    failed && RUNPOD_KEY_FAILURES.includes(entry.failure_reason)
+      ? el("button", { class: "act", type: "button", onclick: (e) => { e.stopPropagation(); host.openSettings("runpod", true); } }, [icon("settings"), el("span", { text: tr("runpodOpenSettings") })])
+      : null,
     ready || failed ? el("button", { class: "act", type: "button", "aria-label": tr("delete"), title: tr("delete"), onclick: (e) => { e.stopPropagation(); deleteEntry(entry); } }, [icon("trash")]) : null,
   ]);
   return el("article", { class: `msg tr-file${ready ? " openable" : ""}`, style: `--i:${Math.min(index, 12)}`, onclick: open }, [
@@ -847,19 +854,52 @@ async function openNewSheet() {
     keepRow,
     go,
   ]);
-  form.addEventListener("submit", (e) => {
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
     localStorage.setItem("tr_language", select.value);
     localStorage.setItem("tr_save_audio", String(keep.checked));
     const files = chosen;
+    const where = here() ? "device" : "server";
     chosen = [];
     host.sheet.close();
-    send(files, { language: select.value, saveAudio: keep.checked, folder: destination.value || null, where: here() ? "device" : "server" });
+    if (where === "server" && !(await keyStillWanted())) return;
+    send(files, { language: select.value, saveAudio: keep.checked, folder: destination.value || null, where });
   });
   host.sheet.open(tr("newTitle"), form, () => {
     chosen = [];
     for (const url of previews.values()) URL.revokeObjectURL(url);
   });
+}
+
+// The user's own RunPod key failed the last file sent with it (the server keeps that
+// until a job on it succeeds or the key changes): asked about before sending more on
+// it, rather than failing again. Asked of the server now: the page's copy is older.
+async function keyStillWanted() {
+  if (!boot?.runpodKeyStatus?.has_key) return true;
+  let status;
+  try {
+    status = await api.runpodKeyStatus();
+  } catch {
+    return true;
+  }
+  boot.runpodKeyStatus = { ...boot.runpodKeyStatus, ...status };
+  if (!status.refused) return true;
+  const { el } = host;
+  const answer = await new Promise((resolve) => {
+    let picked = null;
+    const pick = (value) => () => {
+      picked = value;
+      host.sheet.close();
+    };
+    host.sheet.open(tr("runpodRefusedTitle"), el("div", { class: "stack" }, [
+      el("p", { class: "muted", text: tr("runpodRefusedBody", { reason: tr(status.refused) }) }),
+      el("button", { class: "btn primary", type: "button", text: tr("runpodCheck"), onclick: pick("check") }),
+      el("button", { class: "btn", type: "button", text: tr("sendAnyway"), onclick: pick("send") }),
+      el("button", { class: "btn quiet", type: "button", text: tr("cancel"), onclick: pick(null) }),
+    ]), () => resolve(picked));
+  });
+  if (answer === "check") host.openSettings("runpod", true);
+  return answer === "send";
 }
 
 // One after another, as transcribe.ivrit.ai did: each checked, uploaded and

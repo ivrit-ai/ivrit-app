@@ -131,7 +131,7 @@ build_bundle.py           PyInstaller bundling script
 | Data | `GET /appdata/toc`, `GET /appdata/results/{id}`, `GET`/`POST /appdata/edits/{id}` |
 | Management | `POST /appdata/rename`, `POST /appdata/delete`, `POST /appdata/share` (shared files, below) |
 | Auth & Account | `GET /login`, `GET /authorize`, `GET /login/authorized`, `POST /logout`, `GET /quota`, `GET /balance` (RunPod balance for the session's stored key) |
-| RunPod key | `POST /runpod_key` (verify, store, use for this browser's session), `DELETE /runpod_key` |
+| RunPod key | `POST /runpod_key` (verify, store, use for this browser's session), `DELETE /runpod_key`, `GET /runpod_key/status` (with the failure it last refused a job with), `POST /runpod_key/check` (Settings' key check: the saved key, or a typed one) |
 | Push | `GET /sw.js` (unauthenticated), `GET /push/config`, `POST /push/subscribe` |
 | Share target | `POST /share-target` (unauthenticated fallback; the worker normally answers it) |
 | System | `GET /languages`, `POST /client_heartbeat`, `GET /stats` (unauthenticated: aggregates only, transcripts made on phones included as `on_device`; the app site's page is `/nerds/`, web/nerds/) |
@@ -262,8 +262,11 @@ These are compile-time constants in `app.py` that require a code change to tune:
   has its max raised back (bounded by the account's free concurrency) before each paid upload;
   after un-pausing from 0 the check polls the job gateway with an empty-body `/run` probe
   (409 while paused, 400 once active; never queues a job) for up to
-  `RUNPOD_UNPAUSE_TIMEOUT_SECONDS`. Account balance and max serverless
-  concurrency have no v2 equivalent yet and remain on the GraphQL API. Job
+  `RUNPOD_UNPAUSE_TIMEOUT_SECONDS`. The account's balance and limits are v2 too
+  (`GET /billing/balance`: `balanceAmount`, `billingMode`, 404 for an organization with no
+  billing account of its own; `GET /account/limits`: `serverlessWorkers.limit`, the cap on the
+  sum of max workers, and `spendRate {limit, current}`, 403 for organizations, which then get
+  `workersMax=2`); nothing calls RunPod's GraphQL API, which it retires in early 2027. Job
   submission goes through the separate `api.runpod.ai/v2/<endpoint>` queue API via the
   `ivrit` package.
 - **Hugging Face** - Model hosting and downloading
@@ -448,7 +451,10 @@ It then appends a durable TOC entry with `status: "Failed"`, `quota_refunded: bo
 `failure_reason` — an i18n key naming the cause: `errorDriveStorageFull`,
 `errorTranscriptSaveFailed` (any other failure to save to Drive), `errorTranscriptionTimeout`,
 `errorRunpodEndpointNotFound` (the user's own RunPod key has no endpoint),
+`errorRunpodKeyRefused` (RunPod answered the user's own key 401 or 403: `job_failure_reason()`),
 `errorTranscriptionFailed` (any other transcription error) or `errorMediaLost` (hub mode).
+The two RunPod key causes (`RUNPOD_KEY_FAILURES`) also give the failed file a button to
+Settings' RunPod section, and are remembered for the key (see [RunPod Key Storage](#runpod-key-storage)).
 Entries written before these keys existed have none, and show the generic `statusError`. The entry carries a real `results_id` purely so it can be dismissed through
 `/appdata/delete` like any other; no results file will ever exist under it, which that path
 already tolerates. It is written *after* the queue cleanup, so the synthetic entry is gone
@@ -548,7 +554,8 @@ deploys do not sign anyone out (in-flight jobs still die on deploy).
 ### RunPod Key Storage
 
 A user's own RunPod key is held by the server, never by the browser. The page receives only
-`runpod_key_status` (`has_key`, the last 4 characters as `hint`, `load_failed`); the settings
+`runpod_key_status` (`has_key`, the last 4 characters as `hint`, `load_failed`, and, from
+`/transcribe/boot`, `/runpod_key/status` and saving or removing the key, `refused`); the settings
 input is for entering a new key and always opens empty.
 
 - **Storage.** `RunpodKeyStore` (`runpod_key_store.py`) encrypts the key with
@@ -571,6 +578,31 @@ input is for entering a new key and always opens empty.
   key from the session cookie; no request body carries it. Having a key is what makes a user "paid" (private
   queue, no quota). Jobs already submitted keep the key they were submitted with, even if the
   user removes or replaces it.
+- **Refused.** A job on the user's own key failing for one of `RUNPOD_KEY_FAILURES` writes a
+  `runpod_key_refusals` row (one per account: the key's SHA-256, never the key, the reason and
+  when). `refused` in the key's status is that reason while the session's key hashes the same;
+  the upload sheet asks `/runpod_key/status` before sending on a key and, when refused, offers
+  the key check, "send anyway" or cancel. The row goes when a job on that key succeeds, when a
+  key is saved or removed, and with the account (`delete_user`). The failure's inbox message
+  carries the reason under the file name and links to `#settings/runpod`.
+- **Check** (`POST /runpod_key/check`, `diagnose_runpod_key()`): reads only, never logs or returns
+  the key. In order: the key's characters (no `rpa_` prefix: a warning, older keys still work);
+  REST v2 `GET /billing/balance` (401: RunPod does not know the key, the rest skipped; 403: it
+  may not read billing, which saving needs) and the balance (a prepaid account at zero starts no
+  workers, so jobs sit in the queue); `GET /account/limits` (at the hourly spend cap, no new
+  worker starts); listing endpoints; the `autogenerated-endpoint-transcribe-ivrit-ai-*`
+  endpoint and its image against `RUNPOD_TEMPLATE_ID`'s; its max workers (0: paused, which the
+  next upload's endpoint check undoes); the empty-body `POST /run` probe (400 accepts jobs, 403
+  read only or restricted, 409 paused; it never queues a job); `GET /health`. Each line is
+  `ok`, `problem`, `warning` or `skipped`, with a `reason` and what it found, worded by the page
+  (`runpodCheck_<check>_<reason|state>`). A REST v2 403 names the permission the key lacks
+  ("this token does not grant billing:read"): reason `scope` with `scope` and `access`, worded
+  as the row and box to tick in the key's Developer API section. A key's two sections are
+  separate: Developer API (`api.runpod.io/v2`) sets the endpoint up, Serverless endpoints
+  (`api.runpod.ai`, `/run` and `/health`) sends it jobs; RunPod's default key grants neither,
+  and a key with the first alone fails every job with 403 (`errorRunpodKeyRefused`). Settings
+  shows the steps to make a key with both (open while none is saved), and checks a key right
+  after it is saved, or when saving it fails.
 - **Legacy cookie migration.** Keys used to live in a `runpod_token` cookie.
   `migrateRunpodCookie()` runs once per page load: no cookie → nothing; server already has a
   key → delete the cookie; otherwise `POST /runpod_key` with it. 2xx → delete the cookie;
