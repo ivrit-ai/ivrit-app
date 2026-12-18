@@ -41,7 +41,8 @@ await comm.call("POST", "/api/admin/sources", { cookie: admin.cookie, body: { id
 await pool.end();
 const stack = spawn(PYTHON, ["-u", path.join(ROOT, "server/tests/stack.py"), String(appPort), comm.origin], {
   stdio: ["ignore", "pipe", "inherit"],
-  env: { ...process.env, COMMUNICATOR_SOURCE_KEY: created.json.key },
+  // ada is the app server's admin (the admin page's checks); dana, the user throughout, is not.
+  env: { ...process.env, COMMUNICATOR_SOURCE_KEY: created.json.key, ADMIN_EMAILS: "ada@example.com" },
 });
 const info = await new Promise((resolve) => createInterface({ input: stack.stdout }).on("line", (l) => l.startsWith("{") && resolve(JSON.parse(l))));
 
@@ -1041,6 +1042,40 @@ try {
     JSON.stringify({ modelReads: iosFake.modelReads, downloads }));
   await iphone.close();
   await server("/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ localOnly: false }) });
+
+  // --- the admin page: Turbo against the small model. Phones report short recordings
+  // transcribed by both (numbers only); an admin sets how short and reads them. The
+  // server takes ada (its cookie) for the admin, in a browser of her own.
+  const adminContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "he-IL" });
+  await adminContext.addInitScript((session) => {
+    if (!localStorage.getItem("app_session")) localStorage.setItem("app_session", JSON.stringify({ ...session, renewed_at: Date.now() }));
+  }, info.session);
+  const adminPage = await adminContext.newPage();
+  adminPage.on("pageerror", (e) => errors.push(`admin: ${e}`));
+  await adminPage.goto(`${origin}/__test/login?email=ada@example.com&sub=ada-sub&to=/`);
+  const comparison = (device, audioSeconds, words, otherWords, edits) => adminPage.evaluate((body) => fetch("/compare", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }).then((r) => r.status), { platform: "android", app: "0.1.0 (340)", device, soc: "QTI SM8650", model: "q8_0", processor: "gpu",
+    gpu: "OpenCL Adreno 750", beams: 5, otherModel: "ivrit-ai/zipformer2-66m-streaming-he", audioSeconds, seconds: 10, otherSeconds: 1.5,
+    words, otherWords, edits });
+  const kept = [await comparison("samsung SM-F956B", 24, 40, 38, 6), await comparison("samsung SM-F956B", 50, 100, 100, 0),
+    await comparison("Xiaomi 24129PN74G", 8, 10, 4, 7)];
+  await adminPage.goto(`${origin}/#admin/compare`);
+  const adminText = await adminPage.waitForFunction(() => document.querySelector(".tr-usage .tr-figures")?.closest("#tr-screen, body")?.innerText, null, { timeout: 20000 })
+    .then((h) => h.jsonValue()).catch(() => "");
+  await adminPage.screenshot({ path: path.join(OUT, "bt-12-admin-compare.png"), fullPage: true });
+  check("the admin page shows Turbo against the small model: how many, how far apart, by phone",
+    kept.every((s) => s === 204) && adminText.includes("טורבו מול המודל הקטן") && adminText.includes("samsung SM-F956B · QTI SM8650")
+      && adminText.includes("Xiaomi 24129PN74G") && /הקלטות\s*3/.test(adminText) && adminText.includes("70%"),
+    `${kept} ${adminText.slice(0, 300)}`);
+  // A first sign-in asks whether to keep short recordings in Drive: no.
+  if (await adminPage.isVisible("#confirm[open]")) await adminPage.click("#confirm button:not(#confirm-ok)");
+  await adminPage.fill("section.card input[type=number]", "30");
+  await adminPage.click("section.card form button[type=submit]");
+  await adminPage.waitForFunction(() => fetch("/compare/settings").then((r) => r.json()).then((b) => b.seconds === 30), null, { timeout: 10000, polling: 500 }).catch(() => null);
+  const told = await adminPage.evaluate(() => fetch("/compare/settings").then((r) => r.json()));
+  check("...and sets how short a recording is for it, which phones are told", told.seconds === 30, JSON.stringify(told));
+  await adminContext.close();
 
   // --- deleting the account, from Settings, where push is missing as in Android's web view:
   // this server forgets it, Communicator deletes it and refuses the session from before

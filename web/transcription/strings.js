@@ -1699,6 +1699,7 @@ const MADE = {
     madeDecoding: "פענוח", madeBeams: "חיפוש אלומה, {beams} אלומות", madeGreedy: "חמדני (אלומה אחת)",
     madeSpeakers: "זיהוי דוברים", madeYes: "כן", madeNo: "לא", madeTook: "משך התמלול", madePace: "פי {pace} ממשך ההקלטה",
     madeApp: "גרסת האפליקציה", madeUnknown: "לא נרשם",
+    madeCompared: "השוואה למודל הקטן", madeComparedWer: "{percent}% מהמילים שונות",
     madeOlder: "בתמלולים מלפני דצמבר 2026 נשמר רק חלק מהפרטים האלה.",
     phoneFilesWhere: "התמלולים וההקלטות נשמרים בתוך האפליקציה של ivrit.ai בטלפון הזה. הסרת האפליקציה או מחיקת הנתונים שלה מוחקת אותם.",
     phoneFolderIn: "עותק של כל אחד (טקסט, JSON עם זמנים ודוברים, וההקלטה) נשמר גם בתיקייה „{name}”.",
@@ -1716,6 +1717,7 @@ const MADE = {
     madeDecoding: "דעקאָדירונג", madeBeams: "שטראַל־זוכן, {beams} שטראַלן", madeGreedy: "גיריק (איין שטראַל)",
     madeSpeakers: "רעדנדיקע", madeYes: "יאָ", madeNo: "ניין", madeTook: "געדויערט", madePace: "{pace} מאָל אַזוי גיך ווי די רעקאָרדירונג",
     madeApp: "ווערסיע פֿון דער אַפּליקאַציע", madeUnknown: "ניט פֿאַרשריבן",
+    madeCompared: "פֿאַרגליכן מיטן קליינעם מאָדעל", madeComparedWer: "{percent}% פֿון די ווערטער זענען אַנדערש",
     madeOlder: "טראַנסקריפּציעס פֿון פֿאַר דעצעמבער 2026 היטן נאָר אַ טייל פֿון די פּרטים.",
     phoneFilesWhere: "אײַערע טראַנסקריפּציעס און רעקאָרדירונגען ווערן אָפּגעהיט אין דער ivrit.ai־אַפּליקאַציע אויף דעם טעלעפֿאָן. אַראָפּנעמען די אַפּליקאַציע אָדער אויסמעקן אירע דאַטן מעקט זיי אויס.",
     phoneFolderIn: "אַ קאָפּיע פֿון יעדער (טעקסט, JSON מיט צײַטן און רעדנדיקע, און די רעקאָרדירונג) ווערט אויך אָפּגעהיט אינעם אָרדנער „{name}”.",
@@ -1733,6 +1735,7 @@ const MADE = {
     madeDecoding: "Decoding", madeBeams: "Beam search, {beams} beams", madeGreedy: "Greedy (one beam)",
     madeSpeakers: "Speakers", madeYes: "Yes", madeNo: "No", madeTook: "Took", madePace: "{pace}× the recording's speed",
     madeApp: "App version", madeUnknown: "Not recorded",
+    madeCompared: "Against the small model", madeComparedWer: "{percent}% of the words differ",
     madeOlder: "Transcripts made before December 2026 keep only some of these details.",
     phoneFilesWhere: "Your transcripts and recordings are kept inside the ivrit.ai app on this phone. Uninstalling the app or clearing its data deletes them.",
     phoneFolderIn: "A copy of each (text, JSON with times and speakers, and the recording) also goes into the folder “{name}”.",
@@ -1744,3 +1747,61 @@ const MADE = {
 Object.assign(he, MADE.he);
 Object.assign(yi, MADE.yi);
 Object.assign(en, MADE.en);
+
+// The admins' page: Turbo against the small model on short recordings (admin.js, server/compare.py).
+const COMPARE = {
+  he: {
+    adminNav_compare: "טורבו מול המודל הקטן",
+    compareTitle: "טורבו מול המודל הקטן, בהקלטות קצרות",
+    compareIntro: "טלפונים שמתמללים בטורבו מתמללים הקלטות עד האורך שכאן גם במודל הקטן, ושולחים כמה השניים רחוקים זה מזה: רק מספרים, אף פעם לא המילים. ההבדל הוא שיעור שגיאות המילים (WER) של המודל הקטן מול התמליל של טורבו.",
+    compareSeconds: "עד (שניות; 0 מכבה, עד {max})", compareSaved: "נשמר",
+    compareSetBy: "נקבע על ידי {who}, {when}", compareDefault: "ברירת המחדל: {seconds} שניות",
+    compareNone: "עדיין אין השוואות.", compareSince: "90 הימים האחרונים, מ-{day}",
+    compareCount: "הקלטות", compareMinutes: "{minutes} דקות", compareMean: "ממוצע", compareMedian: "חציון ההבדל",
+    compareMeanLine: "ממוצע {mean} · אחוזון 90: {p90}", compareFar: "רחוקות (מעל {percent})", compareFarShort: "מעל {percent}",
+    compareTurboPace: "זמן טורבו", compareOtherPace: "זמן המודל הקטן", comparePace: "×{pace} מההקלטה", compareOtherLine: "המודל הקטן: {pace}",
+    compareSpread: "כמה רחוקים", compareSame: "זהים", compareUpTo: "עד {percent}", compareOver: "מעל {percent}",
+    compareDaily: "השוואות ביום", compareByLength: "לפי אורך", compareLength: "אורך",
+    compareLengthUpTo: "עד {seconds} שניות", compareLengthOver: "מעל {seconds} שניות",
+    compareByDevice: "לפי טלפון", compareDevice: "טלפון", compareByRun: "לפי מודל ומעבד", compareRun: "מודל ומעבד",
+    compareByDay: "לפי יום", compareRecent: "האחרונות", compareWhen: "מתי", compareWords: "מילים (טורבו / קטן)",
+    compareDifference: "הבדל", compareSecondsShort: "{seconds} ש'", compareCsv: "הורדת הכול (CSV)",
+  },
+  yi: {
+    adminNav_compare: "טורבאָ קעגן דעם קליינעם מאָדעל",
+    compareTitle: "טורבאָ קעגן דעם קליינעם מאָדעל, אויף קורצע רעקאָרדירונגען",
+    compareIntro: "טעלעפֿאָנען וואָס טראַנסקריבירן מיט טורבאָ טראַנסקריבירן רעקאָרדירונגען ביז דער לענג דאָ אויך מיטן קליינעם מאָדעל, און שיקן ווי ווײַט די צוויי זענען איינער פֿונעם אַנדערן: נאָר צאָלן, קיין מאָל ניט די ווערטער. דער חילוק איז די ווערטער־טעות־ראַטע (WER) פֿונעם קליינעם מאָדעל קעגן טורבאָס טראַנסקריפּציע.",
+    compareSeconds: "ביז (סעקונדעס; 0 לעשט אויס, ביז {max})", compareSaved: "אָפּגעהיט",
+    compareSetBy: "באַשטימט פֿון {who}, {when}", compareDefault: "דער אויסגעמאַכטער: {seconds} סעקונדעס",
+    compareNone: "נאָך קיין פֿאַרגלײַכן.", compareSince: "די לעצטע 90 טעג, פֿון {day}",
+    compareCount: "רעקאָרדירונגען", compareMinutes: "{minutes} מינוט", compareMean: "דורכשניט", compareMedian: "מעדיאַן פֿונעם חילוק",
+    compareMeanLine: "דורכשניט {mean} · 90סטער פּראָצענטיל: {p90}", compareFar: "ווײַט (איבער {percent})", compareFarShort: "איבער {percent}",
+    compareTurboPace: "טורבאָס צײַט", compareOtherPace: "דעם קליינעם מאָדעלס צײַט", comparePace: "×{pace} פֿון דער רעקאָרדירונג", compareOtherLine: "דער קליינער מאָדעל: {pace}",
+    compareSpread: "ווי ווײַט", compareSame: "גלײַך", compareUpTo: "ביז {percent}", compareOver: "איבער {percent}",
+    compareDaily: "פֿאַרגלײַכן אַ טאָג", compareByLength: "לויט לענג", compareLength: "לענג",
+    compareLengthUpTo: "ביז {seconds} סעקונדעס", compareLengthOver: "איבער {seconds} סעקונדעס",
+    compareByDevice: "לויט טעלעפֿאָן", compareDevice: "טעלעפֿאָן", compareByRun: "לויט מאָדעל און פּראָצעסאָר", compareRun: "מאָדעל און פּראָצעסאָר",
+    compareByDay: "לויט טאָג", compareRecent: "די לעצטע", compareWhen: "ווען", compareWords: "ווערטער (טורבאָ / קליין)",
+    compareDifference: "חילוק", compareSecondsShort: "{seconds} ס'", compareCsv: "אַראָפּלאָדן אַלץ (CSV)",
+  },
+  en: {
+    adminNav_compare: "Turbo vs. small model",
+    compareTitle: "Turbo against the small model, on short recordings",
+    compareIntro: "Phones that transcribe with Turbo also run the small model on recordings up to the length here, and send how far apart the two came out: numbers only, never the words. The difference is the small model's word error rate (WER) against Turbo's transcript.",
+    compareSeconds: "Up to (seconds; 0 turns it off, at most {max})", compareSaved: "Saved",
+    compareSetBy: "Set by {who}, {when}", compareDefault: "The default: {seconds} seconds",
+    compareNone: "No comparisons yet.", compareSince: "The last 90 days, from {day}",
+    compareCount: "Recordings", compareMinutes: "{minutes} minutes", compareMean: "Mean", compareMedian: "Median difference",
+    compareMeanLine: "Mean {mean} · 90th percentile {p90}", compareFar: "Far apart (over {percent})", compareFarShort: "Over {percent}",
+    compareTurboPace: "Turbo's time", compareOtherPace: "Small model's time", comparePace: "{pace}× the recording", compareOtherLine: "Small model: {pace}",
+    compareSpread: "How far apart", compareSame: "Identical", compareUpTo: "Up to {percent}", compareOver: "Over {percent}",
+    compareDaily: "Comparisons a day", compareByLength: "By length", compareLength: "Length",
+    compareLengthUpTo: "Up to {seconds} s", compareLengthOver: "Over {seconds} s",
+    compareByDevice: "By phone", compareDevice: "Phone", compareByRun: "By model and processor", compareRun: "Model and processor",
+    compareByDay: "By day", compareRecent: "Latest", compareWhen: "When", compareWords: "Words (Turbo / small)",
+    compareDifference: "Difference", compareSecondsShort: "{seconds} s", compareCsv: "Download all (CSV)",
+  },
+};
+Object.assign(he, COMPARE.he);
+Object.assign(yi, COMPARE.yi);
+Object.assign(en, COMPARE.en);

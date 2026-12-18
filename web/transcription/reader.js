@@ -530,6 +530,8 @@ function madeRows(made, engine) {
     const pace = doc.entry.duration_seconds > 0 ? tr("madePace", { pace: (doc.entry.duration_seconds / made.seconds).toFixed(1) }) : null;
     add("madeTook", [clock(made.seconds), pace].filter(Boolean).join(" · "));
   }
+  // A short recording the phone transcribed with the small model too (server/compare.py).
+  if (typeof made?.compareWer === "number") add("madeCompared", tr("madeComparedWer", { percent: Math.round(100 * made.compareWer) }));
   add("madeApp", made?.app);
   return rows;
 }

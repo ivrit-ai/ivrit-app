@@ -567,6 +567,26 @@ Open to comment; each with what it rests on.
     editions (smaller GPUs). Phones that were not offered Turbo and now are download
     it ahead as any S23 does (PrepareWorker), and the page stops telling them why not.
 
+34. **Short recordings transcribed twice: Turbo, and the zipformer too**
+    (2026-12-18; `LocalTranscribeWorker.compare`, `Compare`, server/compare.py).
+    To learn how far apart the two models are on the recordings people actually
+    send (voice messages, mostly), and later to ask those whose recordings set them
+    far apart to donate them, a recording Turbo transcribed and no longer than the
+    site says (GET /compare/settings, 60 s unless an admin sets otherwise, 0 for
+    none, at most 600) is transcribed by the zipformer too, after Turbo and before
+    saving, without its checkpoints or progress (seconds, for a minute's sound).
+    The difference is the zipformer's word error rate against Turbo's transcript,
+    words as the site's benchmark takes them (`bench.words`: punctuation dropped).
+    The transcript keeps it (`made`: compareModel, compareWer; the reader's "How it
+    was made" shows it), and the site gets the numbers only (POST /compare: the
+    phone, its processor, Turbo's size, processor, GPU and beams, the lengths and
+    times, each model's word count and the edits), never the words, and no one in
+    them (no account, no install), so nothing to delete with an account. Admins set
+    the length and read the numbers on the admin page (#admin/compare: overall, the
+    spread, by length, phone, model and processor, day; every row as CSV). Anything
+    that goes wrong only leaves the recording uncompared. The zipformer is bundled
+    in release builds; a phone without it compares nothing.
+
 ## Verified, and not yet
 
 Built: `scripts/build-android.sh` makes the signed AAB and APK with the native
