@@ -19,11 +19,11 @@ import org.json.JSONObject;
  * ivrit.ai's Turbo model (whisper-large-v3-turbo, trained further on Hebrew) on the
  * phone, with whisper.cpp (Whisper): far more accurate than the zipformer
  * (LocalModel), with speakers, and far larger and slower. It transcribes every
- * recording on Galaxy S23s and later (galaxy), on the GPU where it passes its check
- * (TurboGpu: OpenCL or WebGPU), else on the CPU; the benchmark runs it on any phone
- * that can (supported). The zipformer transcribes live, and recordings on other
- * phones, and wherever Turbo turns out too slow or keeps failing (chosen, off): a
- * recording is never left waiting on Turbo.
+ * recording on Galaxy S23s and later and phones with their processors (known), on
+ * the GPU where it passes its check (TurboGpu: OpenCL or WebGPU), else on the CPU;
+ * the benchmark runs it on any phone that can (supported). The zipformer transcribes
+ * live, and recordings on other phones, and wherever Turbo turns out too slow or keeps
+ * failing (chosen, off): a recording is never left waiting on Turbo.
  *
  * The model is ggml's q8_0, or q4_0 on phones with less than 8 GB (variant;
  * scripts/turbo_model.py), served by the site at /models/turbo/ and downloaded the
@@ -91,11 +91,11 @@ final class Turbo {
 
     /**
      * The Turbo model to transcribe recordings with, or null for the zipformer where this
-     * phone is not a Galaxy S23 or later (galaxy), cannot run it, or gave it up (off).
+     * phone is not one Turbo is known on (known), cannot run it, or gave it up (off).
      */
     static String chosen(Context context) {
         String model = offered(context);
-        return model != null && galaxy() && off(context) == null ? model : null;
+        return model != null && known() && off(context) == null ? model : null;
     }
 
     /** The Turbo model this phone could run, given up on or not: what the benchmark measures. */
@@ -109,7 +109,7 @@ final class Turbo {
     /**
      * Any arm64 phone with dot products and half floats (the library is built for
      * them), Android 9 on, 4 GB (q4_0 below 8; variant): the benchmark runs Turbo
-     * there, recordings only on Galaxy S23s and later (galaxy). The GPU runs it where it
+     * there, recordings only on phones it is known on (known). The GPU runs it where it
      * passes its check (TurboGpu: OpenCL on Snapdragon, a third of the recording's
      * length on a Galaxy S25 with beam search; WebGPU with the app's own programs
      * elsewhere), else the CPU. Where that is too slow (SLOW), or Turbo keeps failing
@@ -139,13 +139,16 @@ final class Turbo {
     }
 
     /**
-     * Recordings are Turbo's on Galaxy S23s and later only, Android 13 (the S23's first)
-     * on: other phones run it for the benchmark, never by themselves (no download ahead,
-     * no GPU check, the zipformer transcribing), as their GPUs and speeds are not known
-     * well enough (docs/turbo-android.md, decision 31).
+     * Recordings are Turbo's on phones whose GPUs and speeds are known, Android 13 (the
+     * S23's first) on: Galaxy S23s and later (galaxy), and phones with the processors
+     * those run (chip), Galaxy Z Folds and Flips among them. Other phones run it for the
+     * benchmark, never by themselves (no download ahead, no GPU check, the zipformer
+     * transcribing), as their GPUs and speeds are not known well enough
+     * (docs/turbo-android.md, decisions 31 and 33).
      */
-    static boolean galaxy() {
-        return Build.VERSION.SDK_INT >= 33 && galaxy(Build.MANUFACTURER, Build.MODEL);
+    static boolean known() {
+        return Build.VERSION.SDK_INT >= 33
+            && (galaxy(Build.MANUFACTURER, Build.MODEL) || chip(Build.SOC_MANUFACTURER, Build.SOC_MODEL));
     }
 
     /**
@@ -156,6 +159,22 @@ final class Turbo {
      */
     static boolean galaxy(String manufacturer, String model) {
         return "samsung".equalsIgnoreCase(manufacturer) && model != null && model.matches("SM-S(9[1-9]\\d|7[1-9]1).*");
+    }
+
+    /**
+     * A processor Galaxy S23s and later run, by Build.SOC_MODEL, in any phone: Snapdragon
+     * 8 Gen 2 (SM8550, Adreno 740: the S23s, Z Fold5, Z Flip5), 8 Gen 3 (SM8650, Adreno
+     * 750: the S24 Ultra, Z Fold6, Z Flip6), 8 Elite (SM8750, Adreno 830: the S25s, Z
+     * Fold7), 8 Elite Gen 5 (SM8850, Adreno 840: the S26 Ultra; a Z Fold on it ran a
+     * 31-minute recording in real time, OpenCL, beam search) and Exynos 2400 (s5e9945,
+     * Xclipse 940: the S24 and S24+ in Europe, the S24 FE and S25 FE). Not the Exynos 2500
+     * (the Z Flip7: a GPU not yet tried), MediaTek's (Mali: a Dimensity 8300 took 1.7 times
+     * the recording), Google's Tensors (decision 23), nor the Snapdragon 8s editions.
+     */
+    static boolean chip(String manufacturer, String model) {
+        if (manufacturer == null || model == null) return false;
+        return "QTI".equalsIgnoreCase(manufacturer) && model.toUpperCase(java.util.Locale.ROOT).matches("SM8[5-8]50(-.*)?")
+            || "Samsung".equalsIgnoreCase(manufacturer) && "s5e9945".equalsIgnoreCase(model);
     }
 
     /** The GPU backends' switches, before ggml can read them (TurboGpu.early). */

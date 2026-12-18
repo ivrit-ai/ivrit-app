@@ -225,6 +225,19 @@ public class TurboGpuTest {
     }
 
     @Test
+    public void recordingsAreTurbosOnTheirProcessorsToo() {
+        for (String[] soc : new String[][] {{"QTI", "SM8550"}, {"QTI", "SM8650"}, {"QTI", "SM8750"}, {"QTI", "SM8850"},
+                {"QTI", "SM8550-AC"}, {"qti", "sm8650"}, {"Samsung", "s5e9945"}}) {
+            assertTrue(soc[1], Turbo.chip(soc[0], soc[1]));
+        }
+        for (String[] soc : new String[][] {{"QTI", "SM8450"}, {"QTI", "SM8635"}, {"QTI", "SM7550"}, {"QTI", "SM8950"},
+                {"Samsung", "s5e9955"}, {"Samsung", "s5e9925"}, {"Mediatek", "MT6989"}, {"Google", "Tensor G4"},
+                {"Samsung", "SM8650"}, {"QTI", null}, {null, "SM8650"}}) {
+            assertFalse(soc[0] + " " + soc[1], Turbo.chip(soc[0], soc[1]));
+        }
+    }
+
+    @Test
     public void agreementCountsWordsInOrder() {
         assertEquals(1.0, TurboGpu.agreement("בפרק של היום, מתארחת", "בפרק של היום מתארחת."), 1e-9);
         assertEquals(0.75, TurboGpu.agreement("אחת שתיים שלוש ארבע", "אחת שתיים חמש ארבע"), 1e-9);

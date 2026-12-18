@@ -17,8 +17,9 @@
 # of them (androidTest ProgramsOnPhones, kind lab-programs), without the model: 2-4
 # minutes a phone, at most 10. Phones: Test Lab's model ids with an Android version
 # (gcloud firebase test android models list); by default the Galaxy S23 (Adreno
-# 740). Turbo is offered on Galaxy S23s and on (Turbo.supported): dm1q,35 (S23),
-# e1s,36 (S24, Exynos), pa1q,36 (S25). Needs gcloud signed in, on a project with Test Lab
+# 740). Turbo is offered on Galaxy S23s and on, and phones with their processors
+# (Turbo.known): dm1q,35 (S23), e1s,36 (S24, Exynos), pa1q,36 (S25), q5q,34 (Z
+# Fold5), q6q,34 (Z Fold6), b5q,34 (Z Flip5), b6q,34 (Z Flip6). Needs gcloud signed in, on a project with Test Lab
 # (CLOUDSDK_CORE_PROJECT or gcloud's own). The results are in the log; the run
 # itself at the link gcloud prints.
 set -eu
