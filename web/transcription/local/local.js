@@ -20,6 +20,32 @@ export const MAX_SECONDS = 2 * 3600;
 // is refused before it is read.
 export const MAX_BYTES = 1024 * 1024 * 1024;
 
+// Where a transcript made in this page was made, for the reader's "How it was made":
+// the app on a phone, or a browser, and which ("Chrome 131 · Windows").
+const inShell = Boolean(self.Capacitor?.isNativePlatform?.());
+export function where() {
+  const data = navigator.userAgentData;
+  const named = data?.brands?.find((b) => !/brand|chromium/i.test(b.brand)) || data?.brands?.find((b) => /chromium/i.test(b.brand));
+  let device = named ? `${named.brand} ${named.version}${data.platform ? ` · ${data.platform}` : ""}` : "";
+  if (!device) {
+    const ua = navigator.userAgent;
+    const browser = /Firefox\/(\d+)/.exec(ua) ? `Firefox ${/Firefox\/(\d+)/.exec(ua)[1]}` : /Version\/(\d+)[^ ]* (Mobile\/\S+ )?Safari/.exec(ua) ? `Safari ${/Version\/(\d+)/.exec(ua)[1]}` : "";
+    const system = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+    device = [browser, system].filter(Boolean).join(" · ");
+  }
+  return { where: inShell ? "app" : "browser", device };
+}
+
+// How a transcript this model made here was made (seconds: how long it took).
+export const made = (seconds) => ({
+  ...where(),
+  model: "ivrit-ai/zipformer2-66m-streaming-he",
+  runtime: "onnxruntime-web",
+  processor: "cpu",
+  speakers: false,
+  seconds,
+});
+
 export function supported() {
   return typeof WebAssembly === "object" && typeof Worker === "function" && Boolean(self.AudioContext || self.webkitAudioContext);
 }

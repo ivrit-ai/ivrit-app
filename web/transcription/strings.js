@@ -1685,3 +1685,62 @@ const RUNPOD = {
 Object.assign(he, RUNPOD.he);
 Object.assign(yi, RUNPOD.yi);
 Object.assign(en, RUNPOD.en);
+
+// How a transcript was made (reader.js, madeSheet), and My files kept on the phone
+// (view.js: phoneFolderNote, askForFolderOnce).
+const MADE = {
+  he: {
+    madeHow: "איך זה תומלל", madeModel: "מודל", madeWhere: "איפה", madeDevice: "מכשיר", madeProcessor: "רץ על",
+    madeWhere_phone: "בטלפון, באפליקציה של ivrit.ai", madeWhere_app: "בטלפון, באפליקציה של ivrit.ai", madeWhere_browser: "בדפדפן",
+    madeWhere_device: "במכשיר (לא נרשם איזה)", madeWhere_server: "בשרתים של ivrit.ai",
+    madeService_edges: "המעבדים הגרפיים של ivrit.ai", madeService_runpod: "RunPod", madeService_own: "RunPod, עם המפתח שלכם", madeService_local: "שרת מקומי",
+    madeGpu: "מעבד גרפי (GPU)", madeCpu: "מעבד (CPU)", madeCpuThreads: "מעבד (CPU) · {threads} תהליכונים",
+    madeDecoder: "מפענח", madeDecoderCpu: "על המעבד, לצד המקודד שעל המעבד הגרפי", madeRuntime: "תוכנה",
+    madeDecoding: "פענוח", madeBeams: "חיפוש אלומה, {beams} אלומות", madeGreedy: "חמדני (אלומה אחת)",
+    madeSpeakers: "זיהוי דוברים", madeYes: "כן", madeNo: "לא", madeTook: "משך התמלול", madePace: "פי {pace} ממשך ההקלטה",
+    madeApp: "גרסת האפליקציה", madeUnknown: "לא נרשם",
+    madeOlder: "בתמלולים מלפני דצמבר 2026 נשמר רק חלק מהפרטים האלה.",
+    phoneFilesWhere: "התמלולים וההקלטות נשמרים בתוך האפליקציה של ivrit.ai בטלפון הזה. הסרת האפליקציה או מחיקת הנתונים שלה מוחקת אותם.",
+    phoneFolderIn: "עותק של כל אחד (טקסט, JSON עם זמנים ודוברים, וההקלטה) נשמר גם בתיקייה „{name}”.",
+    phoneFolderLost: "האפליקציה כבר לא יכולה לכתוב בתיקייה „{name}” (היא הועברה או נמחקה, או שהגישה אליה בוטלה). אפשר לבחור אותה שוב, או תיקייה אחרת.",
+    phoneFolderOffer: "אפשר לבחור תיקייה בטלפון כדי לשמור בה גם עותק של כל תמלול (כטקסט וכ-JSON, עם ההקלטה): עותק שרואים ב'קבצים', ושנשאר גם אם האפליקציה מוסרת.",
+    phoneFolderChoose: "בחירת תיקייה", phoneFolderChange: "תיקייה אחרת", phoneFolderTitle: "איפה נשמרים התמלולים",
+  },
+  yi: {
+    madeHow: "ווי עס איז טראַנסקריבירט געוואָרן", madeModel: "מאָדעל", madeWhere: "וווּ", madeDevice: "מכשיר", madeProcessor: "געלאָפֿן אויף",
+    madeWhere_phone: "אויף אַ טעלעפֿאָן, אין דער ivrit.ai־אַפּליקאַציע", madeWhere_app: "אויף אַ טעלעפֿאָן, אין דער ivrit.ai־אַפּליקאַציע", madeWhere_browser: "אין אַ בלעטערער",
+    madeWhere_device: "אויף אַ מכשיר (ניט פֿאַרשריבן וועלכער)", madeWhere_server: "אויף ivrit.ai־ס סערווערס",
+    madeService_edges: "ivrit.ai־ס גראַפֿיק־פּראָצעסאָרן", madeService_runpod: "RunPod", madeService_own: "RunPod, מיט אײַער שליסל", madeService_local: "אַ לאָקאַלער סערווער",
+    madeGpu: "גראַפֿיק־פּראָצעסאָר (GPU)", madeCpu: "פּראָצעסאָר (CPU)", madeCpuThreads: "פּראָצעסאָר (CPU) · {threads} פֿעדעם",
+    madeDecoder: "דעקאָדירער", madeDecoderCpu: "אויפֿן פּראָצעסאָר, לעבן דעם קאָדירער אויפֿן גראַפֿיק־פּראָצעסאָר", madeRuntime: "ווייכוואַרג",
+    madeDecoding: "דעקאָדירונג", madeBeams: "שטראַל־זוכן, {beams} שטראַלן", madeGreedy: "גיריק (איין שטראַל)",
+    madeSpeakers: "רעדנדיקע", madeYes: "יאָ", madeNo: "ניין", madeTook: "געדויערט", madePace: "{pace} מאָל אַזוי גיך ווי די רעקאָרדירונג",
+    madeApp: "ווערסיע פֿון דער אַפּליקאַציע", madeUnknown: "ניט פֿאַרשריבן",
+    madeOlder: "טראַנסקריפּציעס פֿון פֿאַר דעצעמבער 2026 היטן נאָר אַ טייל פֿון די פּרטים.",
+    phoneFilesWhere: "אײַערע טראַנסקריפּציעס און רעקאָרדירונגען ווערן אָפּגעהיט אין דער ivrit.ai־אַפּליקאַציע אויף דעם טעלעפֿאָן. אַראָפּנעמען די אַפּליקאַציע אָדער אויסמעקן אירע דאַטן מעקט זיי אויס.",
+    phoneFolderIn: "אַ קאָפּיע פֿון יעדער (טעקסט, JSON מיט צײַטן און רעדנדיקע, און די רעקאָרדירונג) ווערט אויך אָפּגעהיט אינעם אָרדנער „{name}”.",
+    phoneFolderLost: "די אַפּליקאַציע קען מער ניט שרײַבן אין „{name}” (דער אָרדנער איז אַריבערגעפֿירט אָדער אויסגעמעקט, אָדער דער צוטריט איז צוגענומען געוואָרן). מע קען אים קלײַבן ווידער, אָדער אַן אַנדער אָרדנער.",
+    phoneFolderOffer: "קלײַבט אַן אָרדנער אויפֿן טעלעפֿאָן כּדי אויך אָפּצוהיטן אַ קאָפּיע פֿון יעדער טראַנסקריפּציע (ווי טעקסט און ווי JSON, מיט דער רעקאָרדירונג): אַ קאָפּיע וואָס מע זעט אין 'טעקעס', און וואָס בלײַבט אויך אָן דער אַפּליקאַציע.",
+    phoneFolderChoose: "קלײַבן אַן אָרדנער", phoneFolderChange: "אַן אַנדער אָרדנער", phoneFolderTitle: "וווּ די טראַנסקריפּציעס ווערן אָפּגעהיט",
+  },
+  en: {
+    madeHow: "How it was made", madeModel: "Model", madeWhere: "Where", madeDevice: "Device", madeProcessor: "Ran on",
+    madeWhere_phone: "A phone, in the ivrit.ai app", madeWhere_app: "A phone, in the ivrit.ai app", madeWhere_browser: "A browser",
+    madeWhere_device: "A device (which one wasn't recorded)", madeWhere_server: "ivrit.ai's servers",
+    madeService_edges: "ivrit.ai's own GPUs", madeService_runpod: "RunPod", madeService_own: "RunPod, with your key", madeService_local: "A local server",
+    madeGpu: "GPU", madeCpu: "CPU", madeCpuThreads: "CPU · {threads} threads",
+    madeDecoder: "Decoder", madeDecoderCpu: "On the CPU, beside the encoder on the GPU", madeRuntime: "Software",
+    madeDecoding: "Decoding", madeBeams: "Beam search, {beams} beams", madeGreedy: "Greedy (one beam)",
+    madeSpeakers: "Speakers", madeYes: "Yes", madeNo: "No", madeTook: "Took", madePace: "{pace}× the recording's speed",
+    madeApp: "App version", madeUnknown: "Not recorded",
+    madeOlder: "Transcripts made before December 2026 keep only some of these details.",
+    phoneFilesWhere: "Your transcripts and recordings are kept inside the ivrit.ai app on this phone. Uninstalling the app or clearing its data deletes them.",
+    phoneFolderIn: "A copy of each (text, JSON with times and speakers, and the recording) also goes into the folder “{name}”.",
+    phoneFolderLost: "The app can no longer write to “{name}” (the folder was moved or removed, or its access was taken away). Choose it again, or another folder.",
+    phoneFolderOffer: "Choose a folder on the phone to also keep a copy of each transcript there (as text and as JSON, with its recording): one you can see in Files, which stays if the app goes.",
+    phoneFolderChoose: "Choose a folder", phoneFolderChange: "Another folder", phoneFolderTitle: "Where your transcripts are kept",
+  },
+};
+Object.assign(he, MADE.he);
+Object.assign(yi, MADE.yi);
+Object.assign(en, MADE.en);

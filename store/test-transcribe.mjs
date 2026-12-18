@@ -129,6 +129,12 @@ try {
   check("statistics, in a sheet", (await page.locator("#sheet .tr-figure").count()) >= 5);
   await page.click("#sheet-close");
 
+  // how it was made
+  await page.click(".tr-toolbar button:has(use[href='#i-info'])");
+  const madeServer = await page.locator("#sheet .tr-made").textContent().catch(() => "");
+  check("how it was made, in a sheet: the servers, and the model", madeServer.includes("בשרתים של ivrit.ai") && madeServer.includes("whisper"), madeServer);
+  await page.click("#sheet-close");
+
   // export
   await page.click(".tr-toolbar button:has(use[href='#i-download'])");
   const [download] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }).catch(() => null), page.click("#sheet .tr-choice:has-text('SRT')")]);
@@ -438,6 +444,11 @@ try {
     check("...the Hebrew is there, labelled, without speakers", text.includes("בפרק של היום")
       && (await page.locator("#tr-reader .tag:has-text('במכשיר')").count()) === 1 && (await page.locator("#tr-text .tr-who").count()) === 0, text.slice(0, 120));
     await shot("8c-local-reader");
+    await page.click("#tr-reader .tr-made-tag");
+    const madeLocal = await page.locator("#sheet .tr-made").textContent().catch(() => "");
+    check("...its tag says how it was made: the model, in this browser", madeLocal.includes("ivrit-ai/zipformer2-66m-streaming-he")
+      && madeLocal.includes("בדפדפן") && madeLocal.includes("onnxruntime-web"), madeLocal);
+    await page.click("#sheet-close");
   }
   await page.click("#tabs button[data-view='settings']");
   await onlyHere.waitFor({ timeout: 10000 }).catch(() => null);

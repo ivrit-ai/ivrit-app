@@ -132,6 +132,9 @@ export async function open(id, entry, folder = null, at = null, source = FILES) 
       entry: entry || { results_id: id, source_filename: results.source_filename, duration_seconds: results.duration_seconds, completed_at: results.completed_at, language: results.language, engine: results.engine },
       results: results.results || [],
       language: results.language || entry?.language || "he",
+      // How it was made (madeSheet): with the transcript since December 2026; before, the engine alone.
+      made: results.made || entry?.made || null,
+      engine: results.engine || entry?.engine || null,
       saved: normalizeEdits(edits || emptyEdits()),
       audio,
     };
@@ -224,7 +227,7 @@ function render() {
     el("p", { class: "lede" }, [
       document.createTextNode(meta),
       hasEdits(doc.saved) ? el("span", { class: "tag tr-edited", text: tr("edited") }) : null,
-      entry.engine ? el("span", { class: "tag tr-edited", text: tr(entry.engine.startsWith("whisper-turbo") ? "madeOnDeviceTurbo" : "madeOnDevice") }) : null,
+      doc.engine ? el("button", { class: "tag tr-edited tr-made-tag", type: "button", text: tr(doc.engine.startsWith("whisper-turbo") ? "madeOnDeviceTurbo" : "madeOnDevice"), onclick: madeSheet }) : null,
     ]),
     audio ? el("div", { class: "card tr-player" }, [audio]) : null,
     editing ? editBar() : toolbar(),
@@ -262,6 +265,7 @@ function toolbar() {
     act("download", tr("export"), exportSheet),
     act("display", tr("display"), displaySheet),
     act("chart", tr("statistics"), statsSheet),
+    act("info", tr("madeHow"), madeSheet),
     share,
     el("span", { class: "spacer" }),
     doc.source.canDelete ? el("button", { class: "act", type: "button", title: tr("delete"), "aria-label": tr("delete"), onclick: deleteIt }, [icon("trash")]) : null,
@@ -493,6 +497,49 @@ function statsSheet() {
     ]),
     s.speakers.length > 1 || s.speakers[0]?.id !== "UNKNOWN" ? el("h3", { text: tr("speakerTime") }) : null,
     ...bars,
+  ]));
+}
+
+// How it was made: the model, where it ran (which phone, browser or service) and on
+// what, how it decoded, whether it told speakers apart, and how long it took. From
+// the transcript's "made" (phone: LocalTranscribeWorker; browser: local/; server:
+// app.py's made_on_server), or, for one made before that was kept, its engine alone.
+const MODELS = {
+  "zipformer2-66m-he": "ivrit-ai/zipformer2-66m-streaming-he",
+  "whisper-turbo-he": "ivrit-ai/whisper-large-v3-turbo-ggml",
+};
+
+function madeRows(made, engine) {
+  const rows = [];
+  const add = (key, value) => value && rows.push([tr(key), value]);
+  const turbo = /^whisper-turbo-he-(.+)$/.exec(engine || "");
+  const model = made?.model || (turbo ? MODELS["whisper-turbo-he"] : MODELS[engine]);
+  const quantization = made?.quantization || turbo?.[1];
+  add("madeModel", model ? [model, quantization].filter(Boolean).join(" · ") : tr("madeUnknown"));
+  const where = made?.where || (engine ? "device" : "server");
+  const service = made?.service ? tr(`madeService_${made.service}`) : null;
+  add("madeWhere", [tr(`madeWhere_${where}`), service].filter(Boolean).join(" · "));
+  add("madeDevice", [made?.device, made?.system].filter(Boolean).join(" · "));
+  if (made?.processor) add("madeProcessor", made.processor === "gpu" ? [tr("madeGpu"), made.gpu].filter(Boolean).join(" · ") : made.threads ? tr("madeCpuThreads", { threads: made.threads }) : tr("madeCpu"));
+  if (made?.decoderCpu) add("madeDecoder", tr("madeDecoderCpu"));
+  add("madeRuntime", made?.runtime);
+  if (made?.beams) add("madeDecoding", made.beams > 1 ? tr("madeBeams", { beams: made.beams }) : tr("madeGreedy"));
+  const speakers = made?.speakers ?? (engine ? Boolean(turbo) : null);
+  if (speakers !== null) add("madeSpeakers", tr(speakers ? "madeYes" : "madeNo"));
+  if (made?.seconds > 0) {
+    const pace = doc.entry.duration_seconds > 0 ? tr("madePace", { pace: (doc.entry.duration_seconds / made.seconds).toFixed(1) }) : null;
+    add("madeTook", [clock(made.seconds), pace].filter(Boolean).join(" · "));
+  }
+  add("madeApp", made?.app);
+  return rows;
+}
+
+function madeSheet() {
+  const { el } = host;
+  const rows = madeRows(doc.made, doc.engine);
+  host.sheet.open(tr("madeHow"), el("div", { class: "stack" }, [
+    el("dl", { class: "tr-made", dir: "auto" }, rows.flatMap(([term, value]) => [el("dt", { text: term }), el("dd", { dir: "ltr", text: value })])),
+    doc.made ? null : el("p", { class: "muted", text: tr("madeOlder") }),
   ]));
 }
 

@@ -1140,3 +1140,33 @@ button.tr-who::after,
 [dir="rtl"] #tr-runpod input:placeholder-shown {
   direction: rtl;
 }
+
+/* How a transcript was made (reader.js, madeSheet): terms and their values. */
+.tr-made {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.tr-made dt {
+  color: var(--muted);
+}
+
+.tr-made dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.tr-made-tag {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* My files kept on the phone: where, and the folder for a copy. */
+.tr-phone-folder {
+  margin-bottom: 10px;
+}

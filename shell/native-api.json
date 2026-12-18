@@ -10,7 +10,7 @@
         "popup": "boolean: messages show on screen (Android: the channel's importance; iPhone: banners allowed)",
         "platform": "\"android\" | \"ios\": for wording only (which settings to describe), never for behaviour",
         "importance": "number, Android only: the channel's importance",
-        "features": "string[], optional: what this shell can do beyond the contract's common methods (\"watchFolders\", \"localTranscription\", \"appSettings\", \"saveFiles\", \"readShared\", \"bundledModel\", \"turboModel\" (Android: Galaxy S23s and later), \"benchmark\" (Android: any phone that can run Turbo), \"usage\" (Android: counts its own opens and notifications))",
+        "features": "string[], optional: what this shell can do beyond the contract's common methods (\"watchFolders\", \"localTranscription\", \"appSettings\", \"saveFiles\", \"readShared\", \"bundledModel\", \"turboModel\" (Android: Galaxy S23s and later), \"benchmark\" (Android: any phone that can run Turbo), \"usage\" (Android: counts its own opens and notifications), \"phoneFiles\" (Android: My files kept on the phone: what it transcribes waits for the page, phoneResults, and a copy goes into a folder of the user's, filesFolder))",
         "turbo": "optional, Android from the build that offers Turbo to every capable phone: {offered: boolean, why: absent where offered, else \"android\" | \"processor\" | \"memory\" | \"library\" (the phone cannot run it) | \"phone\" (it can, for the benchmark only: not a Galaxy S23 or later) | \"slow\" | \"failing\" (given up on it)}: the page tells the user once"
       }
     },
@@ -43,7 +43,8 @@
         "sources": "[{id, name, name_he}]: names for notifications shown while the app is closed",
         "site": "this site's origin, where watched folders upload",
         "appToken": "the app's session token, which watched folders upload with",
-        "localOnly": "boolean: the user transcribes on their devices only (shared recordings and watched folders then do too)"
+        "localOnly": "boolean: the user transcribes on their devices only (shared recordings and watched folders then do too)",
+        "filesOnPhone": "boolean: My files is kept on the phone (signed out, signed in without Drive, or by the user's choice): what the phone transcribes stays there (phoneResults) instead of going to the site. Without a session it stays there anyway. Shells with \"phoneFiles\""
       },
       "result": {}
     },
@@ -426,6 +427,102 @@
       "rejects": [
         "bad_request",
         "unavailable"
+      ]
+    },
+    "phoneResults": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "Transcripts the phone made while My files is kept on it, waiting in the app until the page takes them into My files (device.js) and drops them. Each is done (its localTranscription event's resultsId is \"phone-\" + key, the id the page gives it).",
+      "options": {},
+      "result": {
+        "items": "[{key, meta: {filename, language, duration_seconds, folder, origin, engine, made, completed_at, audio?: {name, type}}, size: {results, audio}: bytes}]"
+      }
+    },
+    "readPhoneResult": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "A piece of a waiting transcript: its segments (\"results\", JSON) or its recording (\"audio\"). Read in pieces of at most 4 MB, from offset 0 until a piece comes back short.",
+      "options": {
+        "key": "string",
+        "part": "\"results\" | \"audio\"",
+        "offset": "number",
+        "length": "number (at most 4 MB)"
+      },
+      "result": {
+        "data": "base64"
+      },
+      "rejects": [
+        "not_found",
+        "io"
+      ]
+    },
+    "dropPhoneResult": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "Taken into My files: the phone lets it go.",
+      "options": {
+        "key": "string"
+      },
+      "result": {}
+    },
+    "filesFolder": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "The folder on the phone each transcript is also copied into (as text, JSON and its recording), as the browser's folder copy (web/transcription/folder.js).",
+      "options": {},
+      "result": {
+        "name": "the folder's name, \"\" where none is chosen",
+        "writable": "boolean: the app may still write there"
+      }
+    },
+    "chooseFilesFolder": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "Android's folder picker for that folder; the app keeps access to read and write it.",
+      "options": {},
+      "result": {
+        "name": "string"
+      },
+      "rejects": [
+        "cancelled",
+        "failed"
+      ]
+    },
+    "forgetFilesFolder": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "No more copies; the app's access to the folder is given back.",
+      "options": {},
+      "result": {}
+    },
+    "copyToFilesFolder": {
+      "platforms": [
+        "android"
+      ],
+      "feature": "phoneFiles",
+      "note": "A staged file (stageFile) into the folder, then let go: the copies of a transcript the page made itself.",
+      "options": {
+        "id": "string",
+        "name": "the file's name",
+        "type": "its MIME type"
+      },
+      "result": {},
+      "rejects": [
+        "not_found",
+        "no_folder",
+        "io"
       ]
     }
   },
