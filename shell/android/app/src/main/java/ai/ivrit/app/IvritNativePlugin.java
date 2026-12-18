@@ -58,6 +58,8 @@ public class IvritNativePlugin extends Plugin {
     private PluginCall pendingDrive;
     private ActivityResultLauncher<Uri> folderPicker;
     private PluginCall pendingWatch;
+    // The folder picker for My files' folder (chooseFilesFolder), rather than a watch's.
+    private PluginCall pendingFilesFolder;
 
     @Override
     public void load() {
@@ -146,7 +148,7 @@ public class IvritNativePlugin extends Plugin {
 
     private JSArray features() {
         JSArray features = new JSArray();
-        features.put("watchFolders").put("localTranscription").put("appSettings").put("saveFiles").put("shareText").put("integrity").put("usage");
+        features.put("watchFolders").put("localTranscription").put("appSettings").put("saveFiles").put("shareText").put("integrity").put("usage").put("phoneFiles");
         if (LocalModel.bundled(getContext())) features.put("bundledModel");
         // The benchmark on any phone that can run Turbo; its settings where it transcribes recordings.
         if (Turbo.supported(getContext())) features.put("benchmark");
@@ -314,6 +316,7 @@ public class IvritNativePlugin extends Plugin {
             Store.setLocalOnly(getContext(), Boolean.TRUE.equals(call.getBoolean("localOnly", false)));
             PrepareWorker.schedule(getContext());
         }
+        if (call.hasOption("filesOnPhone")) Store.setFilesOnPhone(getContext(), Boolean.TRUE.equals(call.getBoolean("filesOnPhone", false)));
         call.resolve();
     }
 
@@ -510,11 +513,17 @@ public class IvritNativePlugin extends Plugin {
     @PluginMethod
     public void addWatch(PluginCall call) {
         if (pendingWatch != null) pendingWatch.reject("superseded", "cancelled");
+        if (pendingFilesFolder != null) pendingFilesFolder.reject("superseded", "cancelled");
+        pendingFilesFolder = null;
         pendingWatch = call;
         folderPicker.launch(null);
     }
 
     private void folderPicked(Uri tree) {
+        if (pendingFilesFolder != null) {
+            filesFolderPicked(tree);
+            return;
+        }
         PluginCall call = pendingWatch;
         pendingWatch = null;
         if (call == null) return;
@@ -916,5 +925,108 @@ public class IvritNativePlugin extends Plugin {
         chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new ComponentName[] { new ComponentName(getContext(), MainActivity.class) });
         getActivity().startActivity(chooser);
         call.resolve();
+    }
+
+    // --- My files on the phone (PhoneFiles) ---------------------------------------
+
+    /** Transcripts the phone made while My files is kept on it, waiting for the page: {items: [{key, meta, size}]}. */
+    @PluginMethod
+    public void phoneResults(PluginCall call) {
+        try {
+            call.resolve(new JSObject().put("items", new JSArray(PhoneFiles.waiting(getContext()).toString())));
+        } catch (org.json.JSONException e) {
+            call.reject("unreadable", "io");
+        }
+    }
+
+    /** {key, part: "results" | "audio", offset, length}: a piece of it, as base64 ({data}); short at its end. */
+    @PluginMethod
+    public void readPhoneResult(PluginCall call) {
+        int length = Math.min(4 << 20, Math.max(0, call.getInt("length", 4 << 20)));
+        long offset = Math.max(0, call.getDouble("offset", 0.0).longValue());
+        SAVES.execute(() -> {
+            try {
+                byte[] piece = PhoneFiles.read(getContext(), call.getString("key"), call.getString("part", ""), offset, length);
+                if (piece == null) call.reject("not found", "not_found");
+                else call.resolve(new JSObject().put("data", android.util.Base64.encodeToString(piece, android.util.Base64.NO_WRAP)));
+            } catch (Exception e) {
+                call.reject("could not read", "io");
+            }
+        });
+    }
+
+    /** {key}: taken into My files, let go. */
+    @PluginMethod
+    public void dropPhoneResult(PluginCall call) {
+        PhoneFiles.drop(getContext(), call.getString("key"));
+        call.resolve();
+    }
+
+    /** The folder each transcript is also copied into: {name ("" where none), writable}. */
+    @PluginMethod
+    public void filesFolder(PluginCall call) {
+        call.resolve(new JSObject()
+            .put("name", Store.filesFolder(getContext()).isEmpty() ? "" : Store.filesFolderName(getContext()))
+            .put("writable", PhoneFiles.writable(getContext())));
+    }
+
+    /** Android's folder picker, for that folder: {name}; rejects "cancelled" if none was chosen. */
+    @PluginMethod
+    public void chooseFilesFolder(PluginCall call) {
+        if (pendingFilesFolder != null) pendingFilesFolder.reject("superseded", "cancelled");
+        if (pendingWatch != null) pendingWatch.reject("superseded", "cancelled");
+        pendingWatch = null;
+        pendingFilesFolder = call;
+        folderPicker.launch(null);
+    }
+
+    private void filesFolderPicked(Uri tree) {
+        PluginCall call = pendingFilesFolder;
+        pendingFilesFolder = null;
+        if (tree == null) {
+            call.reject("cancelled", "cancelled");
+            return;
+        }
+        try {
+            String name = folderLabel(tree);
+            PhoneFiles.choose(getContext(), tree, name);
+            call.resolve(new JSObject().put("name", name));
+        } catch (SecurityException e) {
+            call.reject("no access", "failed");
+        }
+    }
+
+    /** No more copies into the folder; the app's access to it is given back. */
+    @PluginMethod
+    public void forgetFilesFolder(PluginCall call) {
+        PhoneFiles.forget(getContext());
+        call.resolve();
+    }
+
+    /** {id, name, type}: a staged file (stageFile) into the folder, then let go. Rejects "no_folder" or "io". */
+    @PluginMethod
+    public void copyToFilesFolder(PluginCall call) {
+        java.io.File file = staged(call.getString("id"));
+        if (file == null || !file.isFile()) {
+            call.reject("not found", "not_found");
+            return;
+        }
+        if (!PhoneFiles.writable(getContext())) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            call.reject("no folder", "no_folder");
+            return;
+        }
+        SAVES.execute(() -> {
+            try (InputStream in = new FileInputStream(file)) {
+                PhoneFiles.file(getContext(), call.getString("name", "file"), call.getString("type", "application/octet-stream"), in);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("could not write", "io");
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+        });
     }
 }

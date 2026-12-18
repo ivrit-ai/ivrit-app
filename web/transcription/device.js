@@ -77,6 +77,12 @@ function refuse(status, i18n_key) {
   return Object.assign(new Error(i18n_key), { status, data: { i18n_key } });
 }
 
+// Whether this account has it here already (a phone's transcript taken twice).
+export async function has(id) {
+  const row = await run(["entries"], "readonly", (s) => s.entries.get(id));
+  return Boolean(row && mine(row));
+}
+
 async function entry(id) {
   const row = await run(["entries"], "readonly", (s) => s.entries.get(id));
   if (!row || !mine(row)) throw refuse(404, "gone");
@@ -158,10 +164,10 @@ export async function move(id, _from, to) {
   return { ok: true };
 }
 
-// A transcript made here: {results_id}. The recording is kept only if given.
-export async function save(meta, segments, audio) {
-  const id = `device-${crypto.randomUUID()}`;
-  const at = new Date().toISOString();
+// A transcript made here: {results_id}. The recording is kept only if given. One the
+// phone made with the app closed (the app's "phoneFiles") comes with its own id and
+// time, and was copied into the user's folder by the phone already: {id, at, copied}.
+export async function save(meta, segments, audio, { id = `device-${crypto.randomUUID()}`, at = new Date().toISOString(), copied = false } = {}) {
   const row = {
     results_id: id,
     source_filename: meta.filename || "",
@@ -171,6 +177,7 @@ export async function save(meta, segments, audio) {
     duration_seconds: meta.duration_seconds ?? null,
     language: meta.language || "he",
     engine: meta.engine || null,
+    made: meta.made || null,
     origin: meta.origin || null,
     folder: meta.folder || null,
     owner,
@@ -182,14 +189,15 @@ export async function save(meta, segments, audio) {
     duration_seconds: row.duration_seconds,
     completed_at: at,
     engine: row.engine,
+    made: row.made,
   };
   await run(["entries", "results", "audio"], "readwrite", (s) => {
     s.entries.put(row);
     s.results.put(doc, id);
     if (audio) s.audio.put(audio, id);
   });
-  // And a copy in the user's folder on this computer, where they chose one (folder.js).
-  await folder.copy(meta, segments, audio).catch((err) => console.warn("folder copy", err));
+  // And a copy in the user's folder on this computer or phone, where they chose one (folder.js).
+  if (!copied) await folder.copy(meta, segments, audio).catch((err) => console.warn("folder copy", err));
   return { results_id: id, withoutAudio: false };
 }
 

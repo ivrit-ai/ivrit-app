@@ -36,7 +36,10 @@ import org.json.JSONObject;
  * decoded by the phone (AudioDecoder), into sentences with word times (Segments),
  * then saved to the user's My files like any other transcript (POST /appdata/local,
  * signed in with the app's own session). The recording itself leaves the phone only
- * if the user keeps the audio, for playback in their Drive.
+ * if the user keeps the audio, for playback in their Drive. Where My files is kept on
+ * the phone (signed out, or without Drive: Store.filesOnPhone), nothing leaves it:
+ * the transcript waits in the app for the page to take it (PhoneFiles), and goes into
+ * the user's folder where they chose one. Each is kept with how it was made (made).
  *
  * Each recording is its own work (stopping one leaves the others), and they take
  * turns (TURN): one at a time, as the model is large. It runs in the foreground with a
@@ -121,6 +124,8 @@ public class LocalTranscribeWorker extends Worker {
     private String toldPhase;
     private double toldFraction;
     private String engine = LocalModel.ENGINE;
+    // How the transcript was made (phoneMade), kept with it: set by the model that made it.
+    private JSONObject made;
     // A benchmark's (Benchmark) result as it is made, and each stage's milliseconds; null otherwise.
     private JSONObject bench;
     private long tuneMs, transcribeMs, printsMs;
@@ -237,11 +242,17 @@ public class LocalTranscribeWorker extends Worker {
             }
             progress("saving", 1, null);
             String resultsId;
-            try {
-                resultsId = save(context, input, source, segments, duration, input.getBoolean("saveAudio", true));
-            } catch (Refused e) {
-                if (!DRIVE_FULL.equals(e.getMessage())) throw e;
-                resultsId = saveWithoutRoom(context, input, source, segments, duration);
+            if (Store.filesOnPhone(context)) {
+                resultsId = keepOnPhone(context, input, source, segments, duration);
+            } else {
+                try {
+                    resultsId = save(context, input, source, segments, duration, input.getBoolean("saveAudio", true));
+                } catch (Refused e) {
+                    if (DRIVE_FULL.equals(e.getMessage())) resultsId = saveWithoutRoom(context, input, source, segments, duration);
+                    // The session ended meanwhile (signed out): kept on the phone, not lost.
+                    else if ("signin".equals(e.getMessage())) resultsId = keepOnPhone(context, input, source, segments, duration);
+                    else throw e;
+                }
             }
             Notifications.showLocalReady(context, key, name, resultsId, folder);
             return done(kind, input, resultsId, null);
@@ -412,6 +423,11 @@ public class LocalTranscribeWorker extends Worker {
             while (recognizer.isReady(stream)) recognizer.decode(stream);
             OnlineRecognizerResult result = recognizer.getResult(stream);
             Checkpoint all = done.plus(result, from);
+            made = phoneMade(context, "ivrit-ai/zipformer2-66m-streaming-he", "sherpa-onnx")
+                .put("processor", "cpu")
+                .put("speakers", false);
+            // A run resumed from a checkpoint took longer than this part of it.
+            if (from == 0) made.put("seconds", (System.currentTimeMillis() - started) / 1000.0);
             return Segments.segments(all.pieces(), all.times());
         } finally {
             stream.release();
@@ -635,6 +651,15 @@ public class LocalTranscribeWorker extends Worker {
             labels = TurboTranscript.speakers(segments, percent -> progress("speakers", percent / 100.0, null));
         }
         long clusterMs = System.currentTimeMillis() - clustering;
+        made = phoneMade(context, "ivrit-ai/whisper-large-v3-turbo-ggml", "whisper.cpp")
+            .put("quantization", variant)
+            .put("processor", gpu ? "gpu" : "cpu")
+            .put("gpu", gpu ? verdict.gpu : "")
+            .put("decoderCpu", gpu && verdict.decoderCpu)
+            .put("threads", threads)
+            .put("beams", Turbo.beams(context, gpu))
+            .put("speakers", labels != null);
+        if (from == 0) made.put("seconds", (System.currentTimeMillis() - started) / 1000.0);
         if (bench != null) {
             java.util.Set<Integer> found = new java.util.HashSet<>();
             if (labels != null) for (int label : labels) if (label >= 0) found.add(label);
@@ -755,10 +780,23 @@ public class LocalTranscribeWorker extends Worker {
         throw new Refused(DRIVE_FULL_KEPT);
     }
 
-    private String save(Context context, Data input, Uri source, JSONArray segments, double duration, boolean withAudio) throws Exception {
-        String token = Store.appToken(context);
-        if (token.isEmpty()) throw new Refused("signin");
-        String site = Store.site(context);
+    /**
+     * How the transcript was made, as the reader shows it ("How it was made"): where
+     * (this phone, and which), the model and what ran it, and the app. The model's
+     * own details are added by the caller.
+     */
+    private static JSONObject phoneMade(Context context, String model, String runtime) throws Exception {
+        return new JSONObject()
+            .put("where", "phone")
+            .put("device", Build.MANUFACTURER + " " + Build.MODEL)
+            .put("system", "Android " + Build.VERSION.RELEASE)
+            .put("app", appVersion(context))
+            .put("model", model)
+            .put("runtime", runtime);
+    }
+
+    /** As POST /appdata/local takes it. */
+    private JSONObject meta(Data input, double duration) throws Exception {
         JSONObject meta = new JSONObject()
             .put("filename", name)
             .put("language", "he")
@@ -766,26 +804,72 @@ public class LocalTranscribeWorker extends Worker {
             .put("folder", folder == null ? "" : folder)
             .put("origin", input.getString("origin"))
             .put("engine", engine);
+        if (made != null) meta.put("made", made);
+        return meta;
+    }
+
+    /**
+     * The recording as it is kept: a video's as its sound alone (SoundTrack), as the
+     * server keeps only the sound anyway, and the video is many times its size.
+     */
+    private static final class Recording implements AutoCloseable {
+        Uri uri;
+        String name;
+        String type;
+        File extracted; // the sound taken out of a video, let go once kept
+
+        @Override
+        public void close() {
+            //noinspection ResultOfMethodCallIgnored
+            if (extracted != null) extracted.delete();
+        }
+    }
+
+    private Recording recording(Context context, Data input, Uri source) {
+        Recording r = new Recording();
+        r.uri = source;
+        r.name = name;
+        r.type = input.getString("type");
+        if (SoundTrack.hasVideo(context, source)) {
+            File sound = new File(context.getCacheDir(), "save-" + UUID.randomUUID() + SoundTrack.EXTENSION);
+            if (SoundTrack.extract(context, source, sound)) {
+                r.uri = Uri.fromFile(sound);
+                r.name = SoundTrack.renamed(name);
+                r.type = SoundTrack.TYPE;
+                r.extracted = sound;
+            }
+        }
+        return r;
+    }
+
+    /**
+     * My files on the phone (Store.filesOnPhone): kept in the app until the page takes
+     * it (PhoneFiles), and copied into the user's folder where they chose one.
+     */
+    private String keepOnPhone(Context context, Data input, Uri source, JSONArray segments, double duration) throws Exception {
+        JSONObject meta = meta(input, duration);
+        boolean withAudio = input.getBoolean("saveAudio", true);
+        try (Recording audio = withAudio ? recording(context, input, source) : null) {
+            String resultsId = PhoneFiles.keep(context, key, meta, segments, audio == null ? null : audio.uri,
+                audio == null ? null : audio.name, audio == null ? null : audio.type);
+            PhoneFiles.copy(context, meta, segments, audio == null ? null : audio.uri, audio == null ? null : audio.name, audio == null ? null : audio.type);
+            return resultsId;
+        }
+    }
+
+    private String save(Context context, Data input, Uri source, JSONArray segments, double duration, boolean withAudio) throws Exception {
+        String token = Store.appToken(context);
+        if (token.isEmpty()) throw new Refused("signin");
+        String site = Store.site(context);
+        JSONObject meta = meta(input, duration);
         ByteArrayOutputStream packed = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(packed)) {
             gzip.write(segments.toString().getBytes(StandardCharsets.UTF_8));
         }
-        // A video's recording is kept as its sound alone (SoundTrack): the server
-        // keeps only the sound anyway, and the video is many times its size.
-        Uri audio = source;
-        String audioName = name;
-        String audioType = input.getString("type");
-        File sound = null;
-        if (withAudio && SoundTrack.hasVideo(context, source)) {
-            sound = new File(context.getCacheDir(), "save-" + UUID.randomUUID() + SoundTrack.EXTENSION);
-            if (SoundTrack.extract(context, source, sound)) {
-                audio = Uri.fromFile(sound);
-                audioName = SoundTrack.renamed(name);
-                audioType = SoundTrack.TYPE;
-            } else {
-                sound = null;
-            }
-        }
+        Recording recording = withAudio ? recording(context, input, source) : null;
+        Uri audio = recording == null ? source : recording.uri;
+        String audioName = recording == null ? name : recording.name;
+        String audioType = recording == null ? input.getString("type") : recording.type;
         String boundary = "----ivrit" + UUID.randomUUID().toString().replace("-", "");
         HttpURLConnection connection = null;
         try {
@@ -829,8 +913,7 @@ public class LocalTranscribeWorker extends Worker {
             return answer.optString("results_id");
         } finally {
             if (connection != null) connection.disconnect();
-            //noinspection ResultOfMethodCallIgnored
-            if (sound != null) sound.delete();
+            if (recording != null) recording.close();
         }
     }
 

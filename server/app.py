@@ -2516,6 +2516,41 @@ LOCAL_MAX_RESULTS = 40 * 1024 * 1024  # unpacked JSON; ~20 hours of speech
 LOCAL_SPEAKER = re.compile(r"SPEAKER_\d{2}")
 
 
+# How a transcript was made, as the device says (web/transcription/reader.js shows it):
+# a flat object of short strings, numbers and booleans, kept as given; anything else
+# is dropped. Shown to its owner only.
+MADE_MAX_KEYS = 24
+MADE_MAX_TEXT = 120
+
+
+def checked_made(made) -> Optional[dict]:
+    if not isinstance(made, dict):
+        return None
+    checked = {}
+    for key, value in list(made.items())[:MADE_MAX_KEYS]:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z]{1,32}", key):
+            continue
+        if isinstance(value, bool) or (isinstance(value, (int, float)) and math.isfinite(value)):
+            checked[key] = value
+        elif isinstance(value, str):
+            checked[key] = value[:MADE_MAX_TEXT]
+    return checked or None
+
+
+def made_on_server(*, service: str, model: str, speakers: bool, seconds: float) -> dict:
+    """How one of this server's jobs was made: where ("local": this server itself;
+    "edges": Eliezer's own GPUs; "runpod"; "own": RunPod with the user's key), the
+    model, what ran it, and whether speakers were told apart."""
+    return {
+        "where": "server",
+        "service": service,
+        "model": model,
+        "runtime": "whisper.cpp" if service == "local" else "stable-ts on faster-whisper (CTranslate2)",
+        "speakers": speakers,
+        "seconds": round(seconds, 1),
+    }
+
+
 def checked_local_results(raw: bytes) -> Optional[list]:
     try:
         data = json.loads(gzip.decompress(raw)[: LOCAL_MAX_RESULTS + 1])
@@ -2597,6 +2632,7 @@ async def save_local_transcript(request: Request):
             origin=origin,
             opus_path=opus_path,
             engine=meta["engine"],
+            made=checked_made(meta.get("made")),
         )
     except DriveStorageFullError:
         return JSONResponse({"error": "errorDriveStorageFull", "i18n_key": "errorDriveStorageFull"}, status_code=507)
@@ -5306,7 +5342,7 @@ async def push_job_finished(job_desc, status, results_id):
 
 
 async def store_transcript(*, refresh_token, user_email, folder, job_id, filename, language, duration,
-                           completed_at, results, origin=None, opus_path=None, engine=None) -> Optional[str]:
+                           completed_at, results, origin=None, opus_path=None, engine=None, made) -> Optional[str]:
     """A finished transcript into the user's Drive (My files): its results file, its
     audio (an opus file, when kept), its readable Doc, its entry in the folder's
     list, and its search index entry. Returns its results id, or None when the
@@ -5330,6 +5366,9 @@ async def store_transcript(*, refresh_token, user_email, folder, job_id, filenam
     }
     if engine:
         full_payload["engine"] = engine
+    # How it was made (the reader's "How it was made"): with the results, not the list.
+    if made:
+        full_payload["made"] = made
     # The results file first, before the list refers to it.
     file_data = gzip.compress(json.dumps(full_payload).encode("utf-8"))
     user_identifier = get_user_identifier(refresh_token=refresh_token, user_email=user_email)
@@ -5473,6 +5512,7 @@ async def transcribe_job(job_desc, hub_entry=None):
                 selected_model = os.path.join(args.models_dir, selected_model)
 
             log_message(f"{job_desc.user_email}: using local model: {selected_model}")
+            service = "local"
             m = ivrit.load_model(engine='whisper-cpp', model=selected_model)
             # In local mode, transcribe first without diarization
             segs = m.transcribe_async(path=temp_file_path, diarize=False, on_progress=progress_callback)
@@ -5506,6 +5546,7 @@ async def transcribe_job(job_desc, hub_entry=None):
             # it as RunPod would.
             selected_model = lang_cfg["ct2_model"]
             log_message(f"{job_desc.user_email}: job {job_id} runs on Eliezer's edges, model {selected_model}")
+            service = "edges"
 
             def transcribe(diarize, attach):
                 spec = {"url": media_url(job_id), "model": selected_model, "engine": "stable-whisper", "diarize": diarize}
@@ -5518,6 +5559,7 @@ async def transcribe_job(job_desc, hub_entry=None):
             selected_model = lang_cfg["ct2_model"]
 
             log_message(f"{job_desc.user_email}: using server model: {selected_model}")
+            service = "own" if job_desc.uses_custom_runpod else "runpod"
 
             # Load model using ivrit package
             # Pass custom RunPod credentials if provided
@@ -5580,6 +5622,7 @@ async def transcribe_job(job_desc, hub_entry=None):
                 segs = transcribe(diarize=True)
             plain = lambda: transcribe(diarize=False)
         
+        speakers = True
         try:
             received = 0
             try:
@@ -5594,6 +5637,7 @@ async def transcribe_job(job_desc, hub_entry=None):
                     raise
                 log_message(f"{job_desc.user_email}: no speakers for job {job_id} ({e}); transcribing without them")
                 await db.incr_stat("jobs_without_speakers", 1)
+                speakers = False
                 async for segment in plain():
                     await process_segment(job_id, segment, duration)
 
@@ -5605,6 +5649,12 @@ async def transcribe_job(job_desc, hub_entry=None):
         log_message(f"{job_desc.user_email}: done transcribing job {job_id}, audio duration was {duration}.")
 
         transcribe_done_time = time.time()
+        made = made_on_server(
+            service=service,
+            model=os.path.basename(selected_model) if in_local_mode else selected_model,
+            speakers=speakers,
+            seconds=transcribe_done_time - job_desc.transcribe_start_time,
+        )
         capture_event(
             job_id,
             "transcribe-done",
@@ -5661,6 +5711,7 @@ async def transcribe_job(job_desc, hub_entry=None):
                 results=job_results[job_id]["results"],
                 origin=job_desc.get("origin"),
                 opus_path=temp_files.get(job_id) if job_desc.save_audio else None,
+                made=made,
             )
             if not results_id:
                 failure_reason = "errorTranscriptSaveFailed"

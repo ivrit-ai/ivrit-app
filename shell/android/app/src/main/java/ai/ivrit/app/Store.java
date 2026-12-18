@@ -69,6 +69,32 @@ final class Store {
         return prefs(context).getBoolean("local_only", false);
     }
 
+    /**
+     * My files is kept on the phone (signed out, signed in without Drive, or by the
+     * user's choice): what the phone transcribes stays here (PhoneFiles), not sent to
+     * the site. Without a session it stays here whatever this says.
+     */
+    static void setFilesOnPhone(Context context, boolean on) {
+        prefs(context).edit().putBoolean("files_on_phone", on).apply();
+    }
+
+    static boolean filesOnPhone(Context context) {
+        return prefs(context).getBoolean("files_on_phone", false) || appToken(context).isEmpty();
+    }
+
+    /** The folder the user chose for a copy of each transcript (a tree URI, and its name), or "". */
+    static void setFilesFolder(Context context, String tree, String name) {
+        prefs(context).edit().putString("files_folder", tree).putString("files_folder_name", name).apply();
+    }
+
+    static String filesFolder(Context context) {
+        return prefs(context).getString("files_folder", "");
+    }
+
+    static String filesFolderName(Context context) {
+        return prefs(context).getString("files_folder_name", "");
+    }
+
     /** A recording was transcribed on this phone (PrepareWorker.relevant). */
     static void setUsedOnDevice(Context context) {
         prefs(context).edit().putBoolean("used_on_device", true).apply();

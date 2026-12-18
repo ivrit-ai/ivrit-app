@@ -5,7 +5,7 @@
 // small model (local.js) elsewhere. Never on the CPU, where it is many times slower
 // than speech. Not in the apps, which run Turbo themselves.
 
-import { decode } from "./local.js";
+import { decode, where } from "./local.js";
 
 export const ENGINE = "whisper-turbo-he-q8_0";
 // As worker.mjs keeps them in the origin's private file system: the model and the speaker model.
@@ -19,6 +19,7 @@ const WORKER = "/turbo/worker.mjs";
 const RATE = 16000;
 const CHECKED = "turbo_web_check"; // {key, ok}
 const MAX_ERROR = 0.02; // as the Lab's check
+const BEAMS = 5; // as the server decodes
 
 // The check failed, or the GPU went away: the small model instead.
 export class Unavailable extends Error {}
@@ -150,9 +151,22 @@ async function transcribeNow(file, { onProgress = () => {}, signal } = {}) {
   await navigator.storage.persist?.().catch(() => false);
   const audio = resampled(pcm, sampleRate);
   try {
-    const done = await ask({ type: "run", pcm: audio, gpu: true, beams: 5 }, [audio.buffer], ({ phase, fraction }) =>
+    const started = performance.now();
+    const done = await ask({ type: "run", pcm: audio, gpu: true, beams: BEAMS }, [audio.buffer], ({ phase, fraction }) =>
       onProgress({ stage: STAGES[phase] || "preparing", fraction: fraction ?? 0 }), signal);
-    return { segments: done.segments, duration, engine: ENGINE, stages: done.stages };
+    const info = adapter?.info || {};
+    const made = {
+      ...where(),
+      model: "ivrit-ai/whisper-large-v3-turbo-ggml",
+      quantization: "q8_0",
+      runtime: "whisper.cpp (WebAssembly)",
+      processor: "gpu",
+      gpu: [[info.vendor, info.architecture].filter(Boolean).join(" "), "WebGPU"].filter(Boolean).join(" · "),
+      beams: BEAMS,
+      speakers: done.segments.some((s) => s.speakers?.length),
+      seconds: (performance.now() - started) / 1000,
+    };
+    return { segments: done.segments, duration, engine: ENGINE, stages: done.stages, made };
   } catch (err) {
     if (err?.name === "AbortError" || /download/.test(err?.message || "")) throw err;
     // The GPU failed it: the small model from now on, here.

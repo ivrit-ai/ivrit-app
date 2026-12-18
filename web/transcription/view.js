@@ -37,6 +37,9 @@ const ACTIVE = new Set(["Queued", "Being processed", "Transcoding..."]);
 let host = null;
 // Whether what this device transcribes comes with speakers (the phone's Turbo model).
 const speakersHere = () => Boolean(host?.deviceSpeakers?.());
+// The phone transcribes (native, in the background): into Drive, or into My files on
+// the phone where the app keeps them there (its "phoneFiles").
+const phoneTranscribes = () => Boolean(host?.canTranscribeOnPhone?.()) && (!boot?.device || Boolean(host?.phoneKeepsFiles?.()));
 let root = null;
 let boot = null;
 let config = null; // /languages
@@ -102,6 +105,7 @@ async function drawDeviceNote() {
     const action = host.deviceAction?.();
     box.replaceChildren(el("div", { class: "card tr-device-note" }, [
       el("p", { class: "muted", text: tr(speakersHere() ? "deviceFilesNoteSpeakers" : "deviceFilesNote") }),
+      host.phoneKeepsFiles?.() ? await phoneFolderNote() : null,
       action ? el("div", { class: "row" }, [el("button", { class: "btn", type: "button", text: action.label, onclick: action.run })]) : null,
     ]));
     return;
@@ -114,6 +118,52 @@ async function drawDeviceNote() {
     el("p", { text: tr("deviceMoveNote", { count }) }),
     el("div", { class: "row" }, [go]),
   ]));
+}
+
+// In the app, where My files is kept on the phone: where that is (the app's own
+// storage, which goes with the app), and the folder each is also copied into, or the
+// way to choose one.
+async function phoneFolderNote() {
+  const { el } = host;
+  const now = await folderCopy.state();
+  const choose = async () => {
+    if (await folderCopy.choose()) drawDeviceNote();
+  };
+  return el("div", { class: "stack tr-phone-folder" }, [
+    el("p", { text: tr("phoneFilesWhere") }),
+    now?.access === "granted" ? el("p", { text: tr("phoneFolderIn", { name: now.name }) })
+      : now ? el("p", { class: "muted", text: tr("phoneFolderLost", { name: now.name }) })
+      : el("p", { class: "muted", text: tr("phoneFolderOffer") }),
+    el("div", { class: "row" }, [
+      el("button", { class: now?.access === "granted" ? "btn quiet" : "btn primary", type: "button", text: tr(now ? "phoneFolderChange" : "phoneFolderChoose"), onclick: choose }),
+    ]),
+  ]);
+}
+
+// The first recording the phone transcribes into My files on the phone: where it is
+// kept, and the offer of a folder for a copy the user can see (and that outlives the
+// app). Asked once; Settings and My files' note have it after.
+async function askForFolderOnce() {
+  try {
+    if (localStorage.getItem("phone_folder_asked")) return;
+    localStorage.setItem("phone_folder_asked", "1");
+  } catch {
+    return;
+  }
+  if (await folderCopy.state()) return;
+  const { el } = host;
+  await new Promise((resolve) => {
+    host.sheet.open(tr("phoneFolderTitle"), el("div", { class: "stack" }, [
+      el("p", { text: tr("phoneFilesWhere") }),
+      el("p", { class: "muted", text: tr("phoneFolderOffer") }),
+      el("button", { class: "btn primary", type: "button", text: tr("phoneFolderChoose"), onclick: async () => {
+        host.sheet.close();
+        await folderCopy.choose();
+        drawDeviceNote();
+      } }),
+      el("button", { class: "btn quiet", type: "button", text: tr("notNow"), onclick: () => host.sheet.close() }),
+    ]), resolve);
+  });
 }
 
 // What was kept on this device into Drive, one transcript at a time, each into a
@@ -140,7 +190,7 @@ async function moveToDrive(button) {
     try {
       const to = await driveFolder(folderPath);
       const [doc, state, blob] = await Promise.all([device.results(entry.results_id), device.edits(entry.results_id), device.audioBlob(entry.results_id)]);
-      const meta = { filename: entry.source_filename, language: entry.language, duration_seconds: entry.duration_seconds, folder: to, origin: entry.origin, engine: entry.engine };
+      const meta = { filename: entry.source_filename, language: entry.language, duration_seconds: entry.duration_seconds, folder: to, origin: entry.origin, engine: entry.engine, made: doc?.made };
       const audio = blob ? new File([blob], blob.name || entry.source_filename || "audio", { type: blob.type }) : null;
       let saved;
       try {
@@ -968,13 +1018,17 @@ export function deviceJob(item) {
   if (!item?.key) return;
   const id = `device:${item.key}`;
   if (item.phase === "done" || item.phase === "failed") {
-    pending.delete(id);
     if (item.phase === "failed" && item.error && item.error !== "gone") {
       const why = item.error === "driveFullKept" ? tr("driveFullKept") : item.error === "errorDriveStorageFull" ? tr("errorDriveStorageFull") : tr("localFailed", { details: item.error });
       host?.toast(`${item.name}: ${why}`);
     }
-    draw();
-    refresh();
+    // Kept on the phone (My files there): taken into the list before its card goes.
+    const taken = item.resultsId?.startsWith("phone-") ? Promise.resolve(host?.takePhoneResults?.()).catch(() => 0) : Promise.resolve();
+    taken.then(() => {
+      pending.delete(id);
+      draw();
+      refresh();
+    });
     return;
   }
   pending.set(id, {
@@ -989,7 +1043,7 @@ export function deviceJob(item) {
 }
 
 const outOfFreeTime = (err) => ["errorRateLimitExceeded", "errorFileTooLargeForFreeService"].includes(err?.data?.i18n_key);
-const canTranscribeHere = (lang) => lang === local.LANGUAGE && (local.supported() || (!boot?.device && Boolean(host?.canTranscribeOnPhone?.())));
+const canTranscribeHere = (lang) => lang === local.LANGUAGE && (local.supported() || phoneTranscribes());
 
 // Out of free time: on this device (no speakers), with the user's own RunPod key
 // (the servers, with speakers, no weekly limit), or not now.
@@ -1039,8 +1093,9 @@ async function sendLocally(file, options, id) {
     draw();
   };
   // In the app, the phone does it, in the background (with the app closed too), into
-  // Drive; without Drive, here in the page.
-  if (!boot?.device && host.canTranscribeOnPhone?.()) {
+  // Drive, or into My files on the phone (where the app keeps them); else here in the page.
+  if (phoneTranscribes()) {
+    if (boot?.device) await askForFolderOnce();
     try {
       card({ phase: "handing", percent: 0 });
       await host.transcribeOnPhone(file, options, (fraction) => card({ phase: "handing", percent: fraction * 100 }));
@@ -1078,12 +1133,16 @@ async function sendLocally(file, options, id) {
         transcribingSince = null;
       }
     }
-    done ??= { ...(await local.transcribe(file, { onProgress })), engine: local.ENGINE };
-    const { segments, duration, engine } = done;
+    if (!done) {
+      const started = performance.now();
+      done = { ...(await local.transcribe(file, { onProgress })), engine: local.ENGINE };
+      done.made = local.made((performance.now() - started) / 1000);
+    }
+    const { segments, duration, engine, made } = done;
     card({ phase: "saving", percent: 100 });
     try {
       const saved = await api.saveLocalFitting(
-        { filename: file.name, language: local.LANGUAGE, duration_seconds: duration, folder: options.folder, origin: options.origin, engine },
+        { filename: file.name, language: local.LANGUAGE, duration_seconds: duration, folder: options.folder, origin: options.origin, engine, made },
         segments,
         options.saveAudio ? file : null
       );

@@ -6,8 +6,9 @@ handed over from the app. It does so with the zipformer (sherpa-onnx, bundled),
 or, where the user chooses it in Settings, with ivrit.ai's Turbo model
 (whisper-large-v3-turbo trained further on Hebrew): whisper.cpp, on the GPU
 through OpenCL (Snapdragon) or WebGPU with the app's own programs, where the
-phone's GPU passes a check, or on the CPU. Live and the page's own transcription
-(without Drive) keep the zipformer.
+phone's GPU passes a check, or on the CPU. Live keeps the zipformer. Without
+Drive (signed out too), the phone transcribes into My files on the phone
+(decision 32).
 
 Offered on every arm64 phone with dot products, Android 9 and 4 GB on; the
 zipformer wherever Turbo proves too slow or keeps failing (decision 28).
@@ -25,6 +26,8 @@ zipformer wherever Turbo proves too slow or keeps failing (decision 28).
 | The speaker model, converted from SpeechBrain's, on Hugging Face (`ivrit-ai/spkrec-ecapa-voxceleb-ggml`), downloaded pinned to its revision and hash | `scripts/speaker_model.py`, `Speakers.java` |
 | A recording through it, a few minutes at a time, with checkpoints | `LocalTranscribeWorker.transcribeTurbo` |
 | Settings: model, and where it runs | `web/transcription/settings.js`, `onDeviceModel` in `shell/native-api.json` |
+| My files on the phone (no Drive, signed out too): kept until the page takes it, and copied into the user's folder | `PhoneFiles.java`, `takePhoneResults` in `web/app.js`, `phoneFiles` in `shell/native-api.json` |
+| How each transcript was made (model, phone, GPU or CPU, beams, speakers, time), shown in the reader | `LocalTranscribeWorker.phoneMade`, `madeSheet` in `web/transcription/reader.js` |
 
 Each Turbo transcription posts its timing to `/lab/report?kind=local-turbo`
 (device, threads, CPU or GPU, speed against real time, load time), and each GPU
@@ -524,6 +527,25 @@ Open to comment; each with what it rests on.
     known well enough to transcribe a user's recordings with; their speed tests
     are how they become known. Japan's carrier models (SC-51D, SCG19 and the like)
     are not matched.
+
+32. **My files on the phone, signed out too; how each was made, with it**
+    (2026-12-18; `PhoneFiles`, `Store.filesOnPhone`). Where My files is kept on
+    the phone (signed out, signed in without Drive, or by the user's choice),
+    recordings handed over or shared are still the native worker's,
+    Turbo where `Turbo.chosen`, rather than the page's zipformer: the worker
+    keeps each in the app's storage (`files/phone-results/<key>/`) until the page
+    takes it into IndexedDB (`device.js`, id `phone-<key>`, as the notification
+    links to it), read in 4 MB pieces as shared files are (`readPhoneResult`). A
+    session the site refuses keeps it there too, not lost. A copy of each (text,
+    JSON, recording) goes into a folder the user chose with Android's picker
+    (read and write access to that folder only), written by the worker, so with
+    the app closed too: the user's own copy, which outlives the app. The page
+    says where files are kept and offers that folder once, on the first
+    recording, then in My files' note and Settings. Each transcript keeps `made`
+    (where, which phone, model and size, GPU and backend or CPU and threads,
+    beams, speakers, time, app version), as do the browser's and the server's;
+    the reader shows it ("How it was made"). The iPhone keeps the page's
+    transcription without Drive for now.
 
 ## Verified, and not yet
 

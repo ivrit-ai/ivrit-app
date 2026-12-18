@@ -1350,9 +1350,16 @@ async function renderStorage() {
 // Where My files is kept, in a browser: signed in, Drive or this browser only (the
 // user's choice); signed out, this browser. Kept here, also a copy in a folder on
 // this computer, where the browser can write to one (transcription/folder.js).
+// In the app, where it is kept on the phone (signed out, or without Drive): there,
+// and the folder on the phone for a copy.
 async function renderFilesWhere() {
   const panel = $("files-panel");
-  if (shell) return (panel.hidden = true);
+  if (shell) {
+    const onPhone = canKeepOnPhone() && (!state.me || transcribeApi.isDevice());
+    panel.hidden = !onPhone;
+    if (onPhone) $("files-where").replaceChildren(el("p", { class: "muted", text: t("filesWherePhone") }), await folderRow());
+    return;
+  }
   const here = !state.me || device.keptHere();
   const parts = [];
   if (state.me) {
@@ -1373,13 +1380,15 @@ async function folderRow() {
   const choose = async () => {
     if (await folder.choose()) renderFilesWhere();
   };
+  // On a phone, access lost is not asked for again: the folder is chosen again.
+  const lost = now && now.access !== "granted";
   return el("div", { class: "stack" }, [
-    el("p", { class: "muted", text: t("folderBody") }),
+    el("p", { class: "muted", text: t(shell ? "folderBodyPhone" : "folderBody") }),
     now ? el("p", { text: t("folderIn", now.name) }) : null,
-    now && now.access !== "granted" ? el("p", { class: "muted", text: t("folderNeedsAccess") }) : null,
+    lost ? el("p", { class: "muted", text: t(shell ? "folderLostPhone" : "folderNeedsAccess") }) : null,
     el("div", { class: "row" }, now
       ? [
-          now.access !== "granted"
+          lost && !shell
             ? el("button", { class: "btn primary", type: "button", text: t("folderAllow"), onclick: async () => {
                 await folder.ask();
                 renderFilesWhere();
@@ -1746,6 +1755,8 @@ async function refuseShared(file) {
 // is answered there as not supported. Files handed over earlier and still here
 // (their upload needed a fresh sign-in) are handed over again.
 async function takeShared() {
+  // Signed out, the phone transcribes them into My files on the phone.
+  if (!state.me && canKeepOnPhone() && canTranscribeOnPhone()) return transcribeSharedOnPhone(await sharedFiles().catch(() => []));
   if (!state.me || state.me.offline) return;
   const files = await sharedFiles().catch(() => []);
   if (!files.length) return;
@@ -1761,13 +1772,7 @@ async function takeShared() {
       return;
     }
     if (!canTranscribeOnPhone()) return toast(t("localSharedWaiting"));
-    for (const file of files) {
-      await shell.ivrit.transcribeShared({ id: file.key, folder: "", saveAudio: true, origin: file.origin || "app" }).catch(() => {});
-    }
-    toast(t("transcribingOnPhone"));
-    askNotificationsOnce();
-    showView("transcribe");
-    return;
+    return transcribeSharedOnPhone(files);
   }
   let sent = 0;
   const longer = [];
@@ -1783,6 +1788,18 @@ async function takeShared() {
   }
   showView("inbox");
   watchJobs();
+}
+
+// Shared recordings handed to the phone, which transcribes them in the background
+// (with the app closed too) into My files.
+async function transcribeSharedOnPhone(files) {
+  if (!files.length) return;
+  for (const file of files) {
+    await shell.ivrit.transcribeShared({ id: file.key, folder: "", saveAudio: true, origin: file.origin || "app" }).catch(() => {});
+  }
+  toast(t("transcribingOnPhone"));
+  if (state.me) askNotificationsOnce();
+  showView("transcribe");
 }
 
 // Longer than a clip: transcribed as a file, with speakers, into My files (the
@@ -1945,6 +1962,9 @@ const transcriptionHost = {
   // In the app: hand a file to the phone, which transcribes it in the background.
   transcribeOnPhone: (file, options, onHanded) => (canTranscribeOnPhone() ? transcribeOnPhone(file, options, onHanded) : null),
   canTranscribeOnPhone: () => canTranscribeOnPhone(),
+  // My files on the phone: the phone transcribes into it too (takePhoneResults).
+  phoneKeepsFiles: () => canKeepOnPhone(),
+  takePhoneResults: () => takePhoneResults(),
   // The account's own RunPod key, as the server holds it: {has_key, load_failed}.
   runpodKey: () => transcription.runpodKey(),
   // The app's permissions page, where a refused microphone is allowed again.
@@ -2078,6 +2098,8 @@ let filesReady = null;
 
 function showFiles() {
   filesReady ??= (async () => {
+    // What the phone transcribed while the page was closed (into My files on the phone).
+    await takePhoneResults();
     // Signed in, My files is in Drive unless the user keeps it in this browser (Settings).
     if (state.me && !state.me.offline && !device.keptHere()) {
       if (await showTranscribeApp()) return "drive";
@@ -2093,9 +2115,56 @@ function showFiles() {
     return "device";
   })().then((where) => {
     if (!where) filesReady = null;
+    // The phone keeps what it transcribes for My files there, or sends it to Drive.
+    else if (canKeepOnPhone()) shell.ivrit.configure({ filesOnPhone: where === "device" }).catch(() => {});
     return where;
   });
   return filesReady;
+}
+
+// What the phone transcribed while My files is kept on it (the shell's "phoneFiles",
+// with the app closed too), taken into My files here, then let go there: after
+// whatever is being taken already, so each is taken once.
+let takingPhone = Promise.resolve(0);
+function takePhoneResults() {
+  if (!canKeepOnPhone()) return Promise.resolve(0);
+  takingPhone = takingPhone.catch(() => 0).then(async () => {
+    const { items } = await shell.ivrit.phoneResults().catch(() => ({ items: [] }));
+    if (!items.length || !device.supported()) return 0;
+    device.setOwner(state.me?.sub);
+    let taken = 0;
+    for (const { key, meta, size } of items) {
+      // As the phone's notification links to it (#t/phone-<key>).
+      const id = `phone-${key}`;
+      try {
+        if (!(await device.has(id))) {
+          const results = JSON.parse(await (await readPhonePart(key, "results")).text());
+          const audio = meta.audio && size?.audio > 0
+            ? new File([await readPhonePart(key, "audio")], meta.audio.name || meta.filename || "recording", { type: meta.audio.type || "" })
+            : null;
+          await device.save(meta, results, audio, { id, at: meta.completed_at, copied: true });
+        }
+        await shell.ivrit.dropPhoneResult({ key });
+        taken++;
+      } catch (err) {
+        console.warn("phone transcript", key, err);
+      }
+    }
+    return taken;
+  });
+  return takingPhone;
+}
+
+const PHONE_PIECE = 4 << 20;
+async function readPhonePart(key, part) {
+  const parts = [];
+  for (let offset = 0; ; offset += PHONE_PIECE) {
+    const { data } = await shell.ivrit.readPhoneResult({ key, part, offset, length: PHONE_PIECE });
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    parts.push(bytes);
+    if (bytes.length < PHONE_PIECE) break;
+  }
+  return new Blob(parts);
 }
 
 // ---------------------------------------------------------------- appearance
@@ -2329,6 +2398,22 @@ function rerender() {
 const canWatch = () => Boolean(shell && nativeStatus?.features?.includes("watchFolders"));
 // The phone transcribes in the background itself (native, LocalTranscribeWorker).
 const canTranscribeOnPhone = () => Boolean(shell && nativeStatus?.features?.includes("localTranscription"));
+// My files kept on the phone (signed out, or without Drive): the phone transcribes
+// into it too, and copies each transcript into a folder of the user's (the shell's
+// "phoneFiles": takePhoneResults, transcription/folder.js).
+const canKeepOnPhone = () => Boolean(shell && nativeStatus?.features?.includes("phoneFiles"));
+if (shell) {
+  folder.usePhone({
+    available: canKeepOnPhone,
+    state: () => shell.ivrit.filesFolder(),
+    choose: () => shell.ivrit.chooseFilesFolder(),
+    forget: () => shell.ivrit.forgetFilesFolder(),
+    write: async (blob, name) => {
+      const id = await stageOnPhone(blob);
+      await shell.ivrit.copyToFilesFolder({ id, name, type: blob.type || "application/octet-stream" });
+    },
+  });
+}
 // The phone app may carry the on-device model: the page's own transcription (Live,
 // and files on the iPhone) then reads it from there instead of downloading it.
 if (shell) {
@@ -2591,6 +2676,8 @@ if (shell) {
     showBroadcasts();
   });
   shell.ivrit.addListener("opened", ({ id, link }) => {
+    // Signed out, a transcript the phone made (My files on the phone).
+    if (!state.me && link && canKeepOnPhone()) return openOwnLink(link);
     if (!state.me) return;
     if (link) openOwnLink(link);
     else if (id) location.hash = `#m/${encodeURIComponent(id)}`;
@@ -2598,7 +2685,7 @@ if (shell) {
   // Recordings transcribed on the phone, as they go: their cards in My files.
   shell.ivrit.addListener("localTranscription", (item) => transcription.deviceJob(item));
   shell.ivrit.addListener("shared", () => {
-    if (state.me) takeShared();
+    if (state.me || (canKeepOnPhone() && canTranscribeOnPhone())) takeShared();
     else showSharedSignedOut();
   });
   // From the background transcription: refused for good, or on its way / done
@@ -2815,8 +2902,20 @@ async function showSignedOut() {
   document.body.classList.add("app", "signed-out");
   document.body.dataset.started = "1";
   $("tabs").hidden = false;
+  if (canKeepOnPhone()) {
+    // No session for the phone to send anything with: My files stays on the phone.
+    shell.ivrit.configure({ appToken: "", filesOnPhone: true }).catch(() => {});
+    // A notification's link: a transcript the phone made.
+    const opened = await shell.ivrit.takeOpened().catch(() => null);
+    if (opened?.link) history.replaceState(null, "", `/${opened.link}`);
+  }
   await mountLive();
-  showView(liveFirst() ? "live" : location.hash === "#transcribe" ? "transcribe" : "welcome");
+  showView(liveFirst() ? "live" : location.hash === "#transcribe" || (canKeepOnPhone() && /^#[tf]\//.test(location.hash)) ? "transcribe" : "welcome");
+  // Recordings shared into the app meanwhile, and those the phone is still transcribing.
+  if (canKeepOnPhone() && canTranscribeOnPhone()) {
+    shell.ivrit.localTranscriptions().then(({ items }) => items.forEach((item) => transcription.deviceJob(item))).catch(() => {});
+    takeShared();
+  }
 }
 
 async function start() {
