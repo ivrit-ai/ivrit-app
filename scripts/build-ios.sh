@@ -11,10 +11,10 @@
 # testflight signs with the distribution certificate (IOS_DIST_P12_PATH and
 # IOS_DIST_P12_PASSWORD; IOS_CERT_ID is its id at Apple), with App Store profiles
 # that scripts/ios-signing.py makes through the App Store Connect API key
-# (ASC_KEY_PATH, the .p8 file, as private_keys/AuthKey_<ASC_KEY_ID>.p8;
-# ASC_KEY_ID; ASC_ISSUER_ID), and uploads with that key. IVRIT_TEAM_ID is the
-# Apple Developer team. adhoc signs the same way with Ad Hoc profiles
-# (IOS_DEVICE_UDID registers a phone first) and uploads nothing.
+# (ASC_KEY_PATH, the .p8 file; ASC_KEY_ID; ASC_ISSUER_ID), and xcodebuild
+# uploads with that key.
+# IVRIT_TEAM_ID is the Apple Developer team. adhoc signs the same way with Ad Hoc
+# profiles (IOS_DEVICE_UDID registers a phone first) and uploads nothing.
 # Needs Xcode, CMake, Node 22 and xcodegen (brew install xcodegen).
 set -eu
 cd "$(dirname "$0")/.."
@@ -71,9 +71,9 @@ testflight | adhoc)
   python3 -m venv "$out/venv"
   "$out/venv/bin/pip" install --quiet pyjwt cryptography
   if [ "$mode" = adhoc ]; then
-    profiles=adhoc method=release-testing store_keys=""
+    profiles=adhoc method=release-testing destination=export store_keys=""
   else
-    profiles="" method=app-store-connect store_keys='  <key>manageAppVersionAndBuildNumber</key><false/>
+    profiles="" method=app-store-connect destination=upload store_keys='  <key>manageAppVersionAndBuildNumber</key><false/>
   <key>uploadSymbols</key><true/>'
   fi
   # shellcheck disable=SC2086
@@ -95,7 +95,7 @@ testflight | adhoc)
 <plist version="1.0">
 <dict>
   <key>method</key><string>$method</string>
-  <key>destination</key><string>export</string>
+  <key>destination</key><string>$destination</string>
   <key>teamID</key><string>$IVRIT_TEAM_ID</string>
   <key>signingStyle</key><string>manual</string>
   <key>signingCertificate</key><string>Apple Distribution</string>
@@ -110,21 +110,17 @@ $store_keys
 </plist>
 PLIST
   rm -rf "$out/export"
-  xcodebuild -exportArchive -archivePath "$out/App.xcarchive" -exportOptionsPlist "$out/export.plist" -exportPath "$out/export"
   if [ "$mode" = adhoc ]; then
+    xcodebuild -exportArchive -archivePath "$out/App.xcarchive" -exportOptionsPlist "$out/export.plist" -exportPath "$out/export"
     cp "$out/export/App.ipa" "$out/ivrit-app-$version-$build.ipa"
     echo "built $out/ivrit-app-$version-$build.ipa, for the phones registered at Apple"
     exit 0
   fi
-  # altool finds the key as private_keys/AuthKey_<id>.p8.
-  # altool exits 0 even when Apple rejects the build, so its verdict is read
-  # (not any "ERROR" line: Xcode 27's altool logs one even on a good upload).
-  API_PRIVATE_KEYS_DIR=$(dirname "$ASC_KEY_PATH") xcrun altool --upload-app --type ios \
-    --file "$out/export/App.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tee "$out/upload.log"
-  if grep -qi "upload failed" "$out/upload.log" || ! grep -qi "no errors uploading\|upload succeeded" "$out/upload.log"; then
-    echo "App Store Connect refused the upload (above)" >&2
-    exit 1
-  fi
+  # Exported and uploaded in one step (destination upload), signed in with the
+  # API key: xcodebuild fails when Apple refuses the build, which altool did not.
+  xcodebuild -exportArchive -archivePath "$out/App.xcarchive" -exportOptionsPlist "$out/export.plist" -exportPath "$out/export" \
+    -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" \
+    -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
   echo "uploaded ivrit.ai $version ($build) to App Store Connect: it reaches TestFlight once Apple has processed it"
   ;;
 *)
