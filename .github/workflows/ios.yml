@@ -45,9 +45,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: The newest Xcode on the runner
+      - name: The newest released Xcode on the runner
         run: |
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          # By where each one really is: a plain name (Xcode_27.3.app) may be an
+          # alias of a release candidate.
+          xcode=$(ls -d /Applications/Xcode_*.app | xargs -n1 realpath | sort -u \
+            | grep -v -i -E 'beta|release_candidate' | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
       - run: brew install xcodegen
