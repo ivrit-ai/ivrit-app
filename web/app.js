@@ -214,14 +214,16 @@ function avatar({ icon: src, name }, big = false) {
   return el("span", { class: `${cls} mono`, style: `--hue:${hue(name || "?")}`, text: letter });
 }
 
+// WhatsApp's official glyph, as issued: on its own, not in the avatar's box.
+function whatsappGlyph(alt) {
+  return el("img", { class: "avatar glyph", src: "/icons/whatsapp-glyph-2026.svg", alt, loading: "lazy" });
+}
+
 function messageAvatar(message) {
   // The app's own transcriptions: WhatsApp's mark for a recording shared from
   // WhatsApp, the app's for any other.
   if (isAppMessage(message)) {
-    // WhatsApp's official glyph, as issued: on its own, not in the avatar's box.
-    return message.source_id === WHATSAPP_SOURCE
-      ? el("img", { class: "avatar glyph", src: "/icons/whatsapp-glyph-2026.svg", alt: "WhatsApp", loading: "lazy" })
-      : avatar({ icon: "/icons/icon-192.png", name: "ivrit.ai" });
+    return message.source_id === WHATSAPP_SOURCE ? whatsappGlyph("WhatsApp") : avatar({ icon: "/icons/icon-192.png", name: "ivrit.ai" });
   }
   const source = sourceOf(message);
   return avatar({ icon: source?.icon, name: sourceName(message) });
@@ -843,13 +845,14 @@ function renderMessage(m, index) {
 // is left alone, so it does not flicker, and cards slide in only the first time.
 let drawnInbox = null;
 
-function inboxSignature(list) {
+function inboxSignature(list, card) {
   return JSON.stringify([
     locale(),
     state.filter,
     state.query,
     [...state.expanded],
     state.catalog.sources.map((s) => [s.id, s.icon, s.name, s.name_he]),
+    card,
     list.map((m) => [m.id, m.read, m.kind, m.title, m.subtitle, m.body, m.partial, m.source_id]),
   ]);
 }
@@ -859,12 +862,16 @@ function renderInbox() {
   const feed = $("feed");
   const list = visibleMessages();
   $("mark-all").hidden = !state.messages.some((m) => !m.read);
-  const signature = inboxSignature(list);
+  const shares = whatsappShares();
+  // The WhatsApp card: null when it is not shown, else the shares it counts.
+  const card = linkCardWanted(shares) ? shares : null;
+  const signature = inboxSignature(list, card);
   // Relative times ("3 min ago") still move on, so a redraw is due at least
   // once a minute even when nothing else changed.
   if (signature === drawnInbox?.signature && Date.now() - drawnInbox.at < 60_000) return;
   if (drawnInbox) feed.classList.add("settled");
   drawnInbox = { signature, at: Date.now() };
+  $("link-card").replaceChildren(card === null ? "" : linkCard(card));
 
   if (!state.messages.length) {
     feed.replaceChildren(
@@ -872,7 +879,7 @@ function renderInbox() {
         el("div", { class: "empty-art" }, [el("span"), el("span")]),
         el("h3", { text: t("emptyTitle") }),
         el("p", { text: t("emptyBody") }),
-        el("button", { class: "btn primary", type: "button", onclick: () => showView("sources") }, [icon("sources"), el("span", { text: t("emptyAction") })]),
+        el("button", { class: "btn primary", type: "button", onclick: linkWhatsapp }, [icon("sources"), el("span", { text: t("linkWhatsapp") })]),
       ])
     );
     return;
@@ -970,6 +977,7 @@ async function openOwnLink(href) {
   // A transcript's link by ?results= is read as the page starts: start there.
   if (target.search && target.search !== location.search) return location.assign(target.href);
   if (settingsHash(target.hash)) return openSettingsFromHash(target.hash);
+  if (openLinkFromHash(target.hash)) return;
   location.hash = ownLinkHash(target) || "#transcribe";
   showView("transcribe");
 }
@@ -989,6 +997,16 @@ function openSettingsFromHash(hash) {
   if (!match) return false;
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   openSettingsAt(match[1]?.slice(1), Boolean(match[1]));
+  return true;
+}
+
+// #link: linking WhatsApp (Eliezer's status page and its questions link to
+// https://app.ivrit.ai/#link), in Messages.
+function openLinkFromHash(hash) {
+  if (hash !== "#link") return false;
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  showView("inbox");
+  linkWhatsapp();
   return true;
 }
 
@@ -1027,17 +1045,38 @@ function subscriptionsOf(sourceId) {
   return state.catalog.subscriptions.filter((s) => s.source_id === sourceId);
 }
 
+// The app's own server messages the account with no link: not one to offer;
+// nor is a source with no way to send it the code.
+const linkable = (source) => source.linkable !== false && source.methods?.length !== 0;
+
+// Sources is opened from Messages, or from Settings; back returns there.
+let sourcesFrom = "inbox";
+
+function openSources() {
+  if (state.view !== "sources") sourcesFrom = state.view;
+  showView("sources");
+}
+
+// A linked subscription (a WhatsApp number…): when it last sent, and a way to unlink it.
+function subscriptionRow(source, sub) {
+  return el("div", { class: "list-row" }, [
+    el("div", { class: "grow" }, [
+      el("div", { dir: "auto", text: sub.label || localized(source, "name") }),
+      el("div", { class: "sub", text: sub.last_message_at ? t("lastMessage", whenever(sub.last_message_at)) : t("noMessagesYet") }),
+    ]),
+    el("button", { class: "btn quiet small", type: "button", text: t("unlink"), onclick: () => unlink(source, sub) }),
+  ]);
+}
+
 function renderSources() {
   const box = $("sources");
-  // The app's own server messages the account with no link: not one to offer;
-  // nor is a source with no way to send it the code.
-  const linkable = state.catalog.sources.filter((s) => s.linkable !== false && s.methods?.length !== 0);
-  if (!linkable.length) {
+  const sources = state.catalog.sources.filter(linkable);
+  if (!sources.length) {
     box.replaceChildren(el("p", { class: "muted", text: t("noSources") }));
     return;
   }
   box.replaceChildren(
-    ...linkable.map((source) => {
+    ...sources.map((source) => {
       const subs = subscriptionsOf(source.id);
       const name = localized(source, "name");
       return el("div", { class: "card source-card" }, [
@@ -1051,21 +1090,7 @@ function renderSources() {
             el("p", { text: localized(source, "description") }),
           ]),
         ]),
-        subs.length
-          ? el(
-              "div",
-              { class: "subs" },
-              subs.map((sub) =>
-                el("div", { class: "list-row" }, [
-                  el("div", { class: "grow" }, [
-                    el("div", { dir: "auto", text: sub.label || name }),
-                    el("div", { class: "sub", text: sub.last_message_at ? t("lastMessage", whenever(sub.last_message_at)) : t("noMessagesYet") }),
-                  ]),
-                  el("button", { class: "btn quiet small", type: "button", text: t("unlink"), onclick: () => unlink(source, sub) }),
-                ])
-              )
-            )
-          : null,
+        subs.length ? el("div", { class: "subs" }, subs.map((sub) => subscriptionRow(source, sub))) : null,
         el("div", { class: "row" }, [
           el("button", { class: `btn ${subs.length ? "" : "primary"}`, type: "button", onclick: () => openLinkSheet(source) }, [
             icon(subs.length ? "plus" : "sources"),
@@ -1083,10 +1108,103 @@ async function unlink(source, sub) {
     await del(`/api/subscriptions/${encodeURIComponent(sub.id)}`);
     toast(t("unlinked"));
     await refreshCatalog();
-    renderSources();
+    renderLinks();
   } catch (err) {
     toast(t("error", err.message));
   }
+}
+
+// Whatever shows what is linked: Sources, Settings' WhatsApp, the card in Messages.
+function renderLinks() {
+  if (state.view === "sources") renderSources();
+  if (state.view === "settings") renderWhatsapp();
+  if (state.view === "inbox") renderInbox();
+}
+
+// ---------------------------------------------------------------- WhatsApp
+
+// Eliezer, ivrit.ai's WhatsApp bot. With a WhatsApp number linked, Eliezer sends
+// the transcripts of its voice messages here instead of to the WhatsApp chat: the
+// card in Messages offers it, Settings has it first, and #link (from Eliezer's
+// own pages) opens it.
+const ELIEZER = "eliezer";
+
+function eliezerSource() {
+  const source = state.catalog.sources.find((s) => s.id === ELIEZER);
+  return source && linkable(source) ? source : null;
+}
+
+function linkWhatsapp() {
+  const source = eliezerSource();
+  if (source) openLinkSheet(source);
+  else openSources();
+}
+
+// Recordings shared into the app from WhatsApp: what linking would have brought here.
+function whatsappShares() {
+  return state.messages.filter((m) => m.source_id === WHATSAPP_SOURCE).length;
+}
+
+// "Not now" on the card, on this device: how many times, and the shares then.
+// Once dismissed, it comes back once more if more recordings are shared from
+// WhatsApp; dismissed twice, it is gone.
+const LINK_CARD_KEY = "whatsapp_card_dismissed";
+
+function linkCardDismissed() {
+  try {
+    return JSON.parse(localStorage.getItem(LINK_CARD_KEY));
+  } catch {
+    return null;
+  }
+}
+
+// Not on an empty inbox: its own button links WhatsApp.
+function linkCardWanted(shares) {
+  if (!state.messages.length || !eliezerSource() || subscriptionsOf(ELIEZER).length) return false;
+  const dismissed = linkCardDismissed();
+  return !dismissed || (dismissed.times < 2 && shares > dismissed.shares);
+}
+
+function dismissLinkCard(shares) {
+  try {
+    localStorage.setItem(LINK_CARD_KEY, JSON.stringify({ times: (linkCardDismissed()?.times ?? 0) + 1, shares }));
+  } catch {}
+  renderInbox();
+}
+
+function linkCard(shares) {
+  return el("div", { class: "card source-card link-card" }, [
+    el("div", { class: "source-top" }, [
+      whatsappGlyph(""),
+      el("div", { class: "grow" }, [
+        el("h3", { text: t("whatsappCardTitle") }),
+        el("p", { text: shares ? t("whatsappCardShared", shares) : t("whatsappCardBody") }),
+      ]),
+    ]),
+    el("div", { class: "row" }, [
+      el("button", { class: "btn primary", type: "button", text: t("linkWhatsapp"), onclick: linkWhatsapp }),
+      el("button", { class: "btn quiet", type: "button", text: t("notNow"), onclick: () => dismissLinkCard(shares) }),
+    ]),
+  ]);
+}
+
+// Settings' first section, where Eliezer can be linked: the numbers linked, or a
+// way to link one; and the other services, in Sources.
+function renderWhatsapp() {
+  const source = eliezerSource();
+  $("whatsapp-panel").hidden = !source;
+  if (!source) return;
+  const subs = subscriptionsOf(source.id);
+  $("whatsapp-box").replaceChildren(
+    el("p", { class: "muted", text: t(subs.length ? "whatsappLinkedBody" : "whatsappBody") }),
+    subs.length ? el("div", { class: "subs" }, subs.map((sub) => subscriptionRow(source, sub))) : "",
+    el("div", { class: "row" }, [
+      subs.length
+        ? el("button", { class: "btn", type: "button", onclick: linkWhatsapp }, [icon("plus"), el("span", { text: t("linkAnotherNumber") })])
+        : el("button", { class: "btn primary", type: "button", onclick: linkWhatsapp }, [icon("sources"), el("span", { text: t("linkWhatsapp") })]),
+    ]),
+    el("button", { class: "btn quiet small more-sources", type: "button", onclick: openSources }, [el("span", { text: t("otherSources") }), icon("chevron")])
+  );
 }
 
 // ---------------------------------------------------------------- link sheet
@@ -1101,8 +1219,10 @@ function clearSheetTimers() {
 async function openLinkSheet(source) {
   const dialog = $("sheet");
   const name = localized(source, "name");
-  $("sheet-title").textContent = t("sheetTitle", name);
-  $("sheet-avatar").replaceChildren(avatar({ icon: source.icon, name }));
+  // Eliezer is linked by a WhatsApp number: what the user links is WhatsApp.
+  const whatsapp = source.id === ELIEZER;
+  $("sheet-title").textContent = whatsapp ? t("linkWhatsapp") : t("sheetTitle", name);
+  $("sheet-avatar").replaceChildren(whatsapp ? whatsappGlyph("") : avatar({ icon: source.icon, name }));
   // Never the last sheet's code, even for a moment: it is no longer good.
   $("sheet-body").replaceChildren();
   dialog.showModal();
@@ -1133,54 +1253,51 @@ async function mintCode(source) {
   }
   const name = localized(source, "name");
   const methodLabel = (m) => (hebrewScript(locale()) && m.label_he) || m.label;
-  const primaryText = link.methods.find((m) => m.text)?.text;
+  // Its first way in (WhatsApp, for Eliezer) opens the chat, with the message
+  // filled in when that way has one; the message is also here, to copy.
+  const opens = link.methods.filter((m) => m.url);
+  const text = link.methods.find((m) => m.text)?.text ?? link.code;
+  const prefilled = Boolean(opens[0]?.text);
+  const whatsapp = source.id === ELIEZER;
   const countdown = el("small");
   const status = el("div", { class: "status" }, [el("span", { class: "pulse" }), el("div", {}, [el("span", { text: t("waiting") }), countdown])]);
+  const step = (title, ...children) => el("li", {}, [el("h3", { text: title }), ...children]);
 
   $("sheet-body").replaceChildren(
-    el("p", { class: "step-label", text: `${t("stepSend")} ${name}:` }),
-    el("div", { class: "code-box" }, [
-      el("span", { class: "code", text: link.code }),
-      el("button", {
-        class: "icon-btn",
-        type: "button",
-        "aria-label": t("copy"),
-        onclick: async () => {
-          await navigator.clipboard.writeText(link.code).catch(() => {});
-          toast(t("copied"));
-        },
-      }, [icon("copy")]),
+    el("ol", { class: "link-steps" }, [
+      opens.length
+        ? step(
+            t("stepOpenChat", name),
+            el(
+              "div",
+              { class: "methods" },
+              opens.map((m, i) =>
+                el("a", { class: `btn ${i === 0 ? "primary" : ""}`, href: m.url, target: "_blank", rel: "noopener" }, [
+                  el("span", { text: methodLabel(m) }),
+                  icon("chevron"),
+                ])
+              )
+            )
+          )
+        : null,
+      step(
+        prefilled ? t("stepSendReady") : t("stepSendThis", name),
+        el("div", { class: "code-box" }, [
+          el("span", { class: "code", text }),
+          el("button", {
+            class: "btn small",
+            type: "button",
+            onclick: async () => {
+              await navigator.clipboard.writeText(text).catch(() => {});
+              toast(t("copied"));
+            },
+          }, [icon("copy"), el("span", { text: t("copy") })]),
+        ]),
+        prefilled ? el("p", { class: "hint", text: t("stepSendTo", name) }) : null
+      ),
+      step(t("stepComeBack"), status),
     ]),
-    el(
-      "div",
-      { class: "methods" },
-      link.methods
-        .filter((m) => m.url)
-        .map((m, i) =>
-          el("a", { class: `btn ${i === 0 ? "primary" : ""}`, href: m.url, target: "_blank", rel: "noopener" }, [
-            el("span", { text: methodLabel(m) }),
-            icon("chevron"),
-          ])
-        )
-    ),
-    primaryText
-      ? el("div", {}, [
-          el("p", { class: "hint", text: t("orSendText") }),
-          el("div", { class: "literal" }, [
-            el("span", { text: primaryText }),
-            el("button", {
-              class: "icon-btn",
-              type: "button",
-              "aria-label": t("copy"),
-              onclick: async () => {
-                await navigator.clipboard.writeText(primaryText).catch(() => {});
-                toast(t("copied"));
-              },
-            }, [icon("copy")]),
-          ]),
-        ])
-      : null,
-    status
+    whatsapp ? el("p", { class: "link-note" }, [icon("info"), el("span", { text: t("whatsappLinkNote") })]) : ""
   );
 
   const expires = Date.parse(link.expires_at);
@@ -1213,7 +1330,7 @@ async function renderLinked(source, subscription) {
     ])
   );
   await refreshCatalog();
-  renderSources();
+  renderLinks();
   // The source's welcome message is on its way; pick it up.
   setTimeout(() => refreshInbox(), 2500);
   askNotificationsOnce();
@@ -2222,11 +2339,12 @@ async function setClipsToDrive(on) {
   return true;
 }
 
-// Once, after signing in for the first time.
+// Once, after signing in for the first time. Not over a sheet (linking WhatsApp,
+// from #link): then it waits for another visit.
 async function askClips() {
   const settings = await loadSettings();
   renderClipsSetting();
-  if (!settings || settings.clipsToDrive !== null) return saveClips();
+  if (!settings || settings.clipsToDrive !== null || $("sheet").open) return saveClips();
   const yes = await ask(t("clipsAsk"), { ok: t("clipsYes") });
   await setClipsToDrive(yes).catch(() => toast(t("error", "settings")));
   renderClipsSetting();
@@ -2300,7 +2418,7 @@ for (const id of ["clips-drive", "clips-drive-inbox"]) {
   });
 }
 
-const isClip = (m) => m.kind === "transcript" && (isAppMessage(m) || m.source_id === "eliezer");
+const isClip = (m) => m.kind === "transcript" && (isAppMessage(m) || m.source_id === ELIEZER);
 let savingClips = null;
 
 async function saveClips() {
@@ -2342,8 +2460,8 @@ function showView(name) {
   if (!VIEWS.includes(name) && name !== "welcome") name = "inbox";
   state.view = name;
   const signIn = !state.me && (name === "welcome" || ACCOUNT_VIEWS.includes(name) || (name === "transcribe" && !device.supported()));
-  // Sources is reached from Messages, and counts as part of it.
-  const tab = name === "sources" ? "inbox" : name;
+  // Sources is reached from Messages (or Settings), and counts as part of it.
+  const tab = name === "sources" ? sourcesFrom : name;
   for (const button of document.querySelectorAll("#tabs button")) {
     button.classList.toggle("active", button.dataset.view === tab);
     if (button.dataset.view === tab) button.setAttribute("aria-current", "page");
@@ -2375,6 +2493,8 @@ function rerender() {
     refreshCatalog().then(renderSources);
   }
   if (state.view === "settings") {
+    renderWhatsapp();
+    refreshCatalog().then(renderWhatsapp);
     renderAccount();
     renderVersion().catch(() => {});
     renderLocaleSwitches();
@@ -2514,8 +2634,8 @@ $("search").addEventListener("input", (event) => {
   if (query.trim()) openSearch({ query, where: ["message"] });
 });
 
-$("open-sources").addEventListener("click", () => showView("sources"));
-$("sources-back").addEventListener("click", () => showView("inbox"));
+$("open-sources").addEventListener("click", openSources);
+$("sources-back").addEventListener("click", () => showView(sourcesFrom));
 $("mark-all").addEventListener("click", () => read(state.messages.filter((m) => !m.read).map((m) => m.id)));
 
 $("enable").addEventListener("click", async () => {
@@ -2748,7 +2868,7 @@ function goBack(canGoBack) {
     return;
   }
   if (state.view === "search") return showView(searchFrom);
-  if (state.view === "sources") return showView("inbox");
+  if (state.view === "sources") return showView(sourcesFrom);
   // The first screen: signed in, Transcribe; signed out, the landing.
   if (state.view === "welcome") return shell.app.minimizeApp().catch(() => {});
   if (state.view !== "transcribe") return showView(state.me ? "transcribe" : "welcome");
@@ -2775,7 +2895,7 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
   if (event.data?.type === "open") location.hash = `#m/${encodeURIComponent(event.data.id)}`;
 });
 
-addEventListener("hashchange", () => openSettingsFromHash(location.hash) || openFromHash());
+addEventListener("hashchange", () => openSettingsFromHash(location.hash) || openLinkFromHash(location.hash) || openFromHash());
 
 // Back in front: from Android's settings perhaps, having changed exactly this.
 // The WebView is not always told (no visibilitychange), so the app's own
@@ -3002,7 +3122,7 @@ async function start() {
   if (canTranscribeOnPhone()) {
     shell.ivrit.localTranscriptions().then(({ items }) => items.forEach((item) => transcription.deviceJob(item))).catch(() => {});
   }
-  if (!openSettingsFromHash(location.hash)) await openFromHash();
+  if (!openSettingsFromHash(location.hash) && !openLinkFromHash(location.hash)) await openFromHash();
   if (shell) await takeShared();
   watchJobs();
   if (location.hash === "#transcribe" || /^#([tfs]\/|admin$)/.test(location.hash)) {

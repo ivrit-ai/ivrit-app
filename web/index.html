@@ -129,9 +129,12 @@
             <input id="search" type="search" autocomplete="off" data-i18n-placeholder="search" />
           </label>
           <button id="mark-all" class="btn quiet small" type="button" data-i18n="markAllRead"></button>
-          <!-- Linking services (Eliezer…) is for messages, so it lives here, not in the tabs. -->
-          <button id="open-sources" class="btn quiet small" type="button"><svg class="i"><use href="#i-sources" /></svg><span data-i18n="sourcesButton"></span></button>
+          <!-- Linking services is for messages, so it lives here, not in the tabs; WhatsApp
+               (Eliezer) has its own card below and its section in Settings. -->
+          <button id="open-sources" class="icon-btn" type="button" data-i18n-label="sourcesButton"><svg class="i"><use href="#i-sources" /></svg></button>
         </div>
+        <!-- Linking WhatsApp, until it is linked or dismissed (web/app.js, linkCard). -->
+        <div id="link-card"></div>
         <!-- Short transcripts to Drive: the switch, and a check that it works (web/app.js, clips in Drive). -->
         <div id="clips-bar" class="row clips-bar" hidden>
           <label class="row"><input id="clips-drive-inbox" type="checkbox" /> <span data-i18n="clipsInboxToggle"></span></label>
@@ -174,6 +177,12 @@
 
       <!-- Signed out, only what needs no account shows here (body.signed-out). -->
       <section id="view-settings" class="view" hidden>
+        <!-- WhatsApp (Eliezer) linked, or a way to link it (web/app.js, renderWhatsapp). -->
+        <div id="whatsapp-panel" class="panel account-only" hidden>
+          <h3 class="whatsapp-title"><img src="/icons/whatsapp-glyph-2026.svg" alt="" width="22" height="22" /><span data-i18n="whatsappTitle"></span></h3>
+          <div id="whatsapp-box" class="stack"></div>
+        </div>
+
         <div id="account" class="panel account-only"></div>
 
         <div class="panel">
@@ -279,7 +288,10 @@
     <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
       <header class="sheet-head">
         <div id="sheet-avatar"></div>
-        <h2 id="sheet-title"></h2>
+        <!-- Opened, the sheet's title has focus, not its close button (ringed when the
+             sheet opens without a tap, as from #link); Tab goes on to its controls.
+             Chromium does not honour autofocus on the dialog itself. -->
+        <h2 id="sheet-title" tabindex="-1" autofocus></h2>
         <button id="sheet-close" class="icon-btn" type="button" data-i18n-label="cancel">
           <svg class="i"><use href="#i-close" /></svg>
         </button>
