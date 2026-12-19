@@ -288,7 +288,10 @@
     <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
       <header class="sheet-head">
         <div id="sheet-avatar"></div>
-        <h2 id="sheet-title"></h2>
+        <!-- Opened, the sheet's title has focus, not its close button (ringed when the
+             sheet opens without a tap, as from #link); Tab goes on to its controls.
+             Chromium does not honour autofocus on the dialog itself. -->
+        <h2 id="sheet-title" tabindex="-1" autofocus></h2>
         <button id="sheet-close" class="icon-btn" type="button" data-i18n-label="cancel">
           <svg class="i"><use href="#i-close" /></svg>
         </button>

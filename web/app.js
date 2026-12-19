@@ -214,14 +214,16 @@ function avatar({ icon: src, name }, big = false) {
   return el("span", { class: `${cls} mono`, style: `--hue:${hue(name || "?")}`, text: letter });
 }
 
+// WhatsApp's official glyph, as issued: on its own, not in the avatar's box.
+function whatsappGlyph(alt) {
+  return el("img", { class: "avatar glyph", src: "/icons/whatsapp-glyph-2026.svg", alt, loading: "lazy" });
+}
+
 function messageAvatar(message) {
   // The app's own transcriptions: WhatsApp's mark for a recording shared from
   // WhatsApp, the app's for any other.
   if (isAppMessage(message)) {
-    // WhatsApp's official glyph, as issued: on its own, not in the avatar's box.
-    return message.source_id === WHATSAPP_SOURCE
-      ? el("img", { class: "avatar glyph", src: "/icons/whatsapp-glyph-2026.svg", alt: "WhatsApp", loading: "lazy" })
-      : avatar({ icon: "/icons/icon-192.png", name: "ivrit.ai" });
+    return message.source_id === WHATSAPP_SOURCE ? whatsappGlyph("WhatsApp") : avatar({ icon: "/icons/icon-192.png", name: "ivrit.ai" });
   }
   const source = sourceOf(message);
   return avatar({ icon: source?.icon, name: sourceName(message) });
@@ -1156,8 +1158,9 @@ function linkCardDismissed() {
   }
 }
 
+// Not on an empty inbox: its own button links WhatsApp.
 function linkCardWanted(shares) {
-  if (!eliezerSource() || subscriptionsOf(ELIEZER).length) return false;
+  if (!state.messages.length || !eliezerSource() || subscriptionsOf(ELIEZER).length) return false;
   const dismissed = linkCardDismissed();
   return !dismissed || (dismissed.times < 2 && shares > dismissed.shares);
 }
@@ -1172,7 +1175,7 @@ function dismissLinkCard(shares) {
 function linkCard(shares) {
   return el("div", { class: "card source-card link-card" }, [
     el("div", { class: "source-top" }, [
-      el("img", { class: "avatar glyph", src: "/icons/whatsapp-glyph-2026.svg", alt: "" }),
+      whatsappGlyph(""),
       el("div", { class: "grow" }, [
         el("h3", { text: t("whatsappCardTitle") }),
         el("p", { text: shares ? t("whatsappCardShared", shares) : t("whatsappCardBody") }),
@@ -1217,8 +1220,9 @@ async function openLinkSheet(source) {
   const dialog = $("sheet");
   const name = localized(source, "name");
   // Eliezer is linked by a WhatsApp number: what the user links is WhatsApp.
-  $("sheet-title").textContent = source.id === ELIEZER ? t("linkWhatsapp") : t("sheetTitle", name);
-  $("sheet-avatar").replaceChildren(avatar({ icon: source.icon, name }));
+  const whatsapp = source.id === ELIEZER;
+  $("sheet-title").textContent = whatsapp ? t("linkWhatsapp") : t("sheetTitle", name);
+  $("sheet-avatar").replaceChildren(whatsapp ? whatsappGlyph("") : avatar({ icon: source.icon, name }));
   // Never the last sheet's code, even for a moment: it is no longer good.
   $("sheet-body").replaceChildren();
   dialog.showModal();
@@ -1249,10 +1253,11 @@ async function mintCode(source) {
   }
   const name = localized(source, "name");
   const methodLabel = (m) => (hebrewScript(locale()) && m.label_he) || m.label;
-  // Its first way in (WhatsApp, for Eliezer) opens with the message filled in;
-  // the message is also here, to copy, should it not be.
+  // Its first way in (WhatsApp, for Eliezer) opens the chat, with the message
+  // filled in when that way has one; the message is also here, to copy.
   const opens = link.methods.filter((m) => m.url);
   const text = link.methods.find((m) => m.text)?.text ?? link.code;
+  const prefilled = Boolean(opens[0]?.text);
   const whatsapp = source.id === ELIEZER;
   const countdown = el("small");
   const status = el("div", { class: "status" }, [el("span", { class: "pulse" }), el("div", {}, [el("span", { text: t("waiting") }), countdown])]);
@@ -1262,7 +1267,7 @@ async function mintCode(source) {
     el("ol", { class: "link-steps" }, [
       opens.length
         ? step(
-            whatsapp ? t("stepOpenWhatsapp") : methodLabel(opens[0]),
+            t("stepOpenChat", name),
             el(
               "div",
               { class: "methods" },
@@ -1276,7 +1281,7 @@ async function mintCode(source) {
           )
         : null,
       step(
-        opens.length ? t("stepSendReady") : t("stepSendThis", name),
+        prefilled ? t("stepSendReady") : t("stepSendThis", name),
         el("div", { class: "code-box" }, [
           el("span", { class: "code", text }),
           el("button", {
@@ -1288,7 +1293,7 @@ async function mintCode(source) {
             },
           }, [icon("copy"), el("span", { text: t("copy") })]),
         ]),
-        opens.length ? el("p", { class: "hint", text: t("stepSendTo", name) }) : null
+        prefilled ? el("p", { class: "hint", text: t("stepSendTo", name) }) : null
       ),
       step(t("stepComeBack"), status),
     ]),

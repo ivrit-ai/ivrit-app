@@ -1321,19 +1321,6 @@ dialog::backdrop {
   --flip: -1;
 }
 
-.literal {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--paper);
-  font-family: var(--font-mono);
-  font-size: 14px;
-  direction: ltr;
-  justify-content: space-between;
-}
-
 .status {
   display: flex;
   align-items: center;

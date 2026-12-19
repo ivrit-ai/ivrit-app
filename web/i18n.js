@@ -95,7 +95,7 @@ const STRINGS = {
     noSources: "No sources are available yet.",
 
     sheetTitle: (name) => `Link ${name}`,
-    stepOpenWhatsapp: "Open WhatsApp",
+    stepOpenChat: (name) => `Open the chat with ${name}`,
     stepSendReady: "Send the message that's ready",
     stepSendThis: (name) => `Send this message to ${name}`,
     stepSendTo: (name) => `It goes to ${name}. If it isn't filled in, copy it and send it yourself.`,
@@ -482,7 +482,7 @@ const STRINGS = {
     noSources: "עדיין אין מקורות זמינים.",
 
     sheetTitle: (name) => `קישור ${name}`,
-    stepOpenWhatsapp: "פתחו את וואטסאפ",
+    stepOpenChat: (name) => `פתחו את השיחה עם ${name}`,
     stepSendReady: "שלחו את ההודעה המוכנה",
     stepSendThis: (name) => `שלחו את ההודעה הזו אל ${name}`,
     stepSendTo: (name) => `היא נשלחת אל ${name}. אם היא לא מופיעה, העתיקו אותה ושלחו בעצמכם.`,
@@ -869,7 +869,7 @@ STRINGS.yi = {
   noSources: "עס זענען נאָך ניטאָ קיין מקורים.",
 
   sheetTitle: (name) => `פֿאַרבינדן ${name}`,
-  stepOpenWhatsapp: "עפֿנט WhatsApp",
+  stepOpenChat: (name) => `עפֿנט דעם שמועס מיט ${name}`,
   stepSendReady: "שיקט דעם אָנזאָג וואָס איז גרייט",
   stepSendThis: (name) => `שיקט דעם אָנזאָג צו ${name}`,
   stepSendTo: (name) => `ער גייט צו ${name}. אויב ער איז ניטאָ, קאָפּירט אים און שיקט אים אַליין.`,

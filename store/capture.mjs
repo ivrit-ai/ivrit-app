@@ -288,7 +288,8 @@ try {
 
   // Eliezer linked, with its code, as the user links it.
   await page.click("#tabs [data-view='inbox']");
-  await page.click("#link-card .btn.primary");
+  // The card, or on an empty inbox its own button.
+  await page.click("#link-card .btn.primary, #feed .empty .btn.primary");
   // The message that's ready to send: "link <code>".
   const code = (await (await page.waitForSelector("#sheet[open] .code-box .code", { timeout: 10000 })).textContent()).split(" ").at(-1).replace(/[^0-9A-Z]/gi, "");
   await comm.call("POST", "/api/source/v1/links", { bearer: eliezer.json.key, origin: null, body: { code, subject: "972500000567", label: "WhatsApp +972…567" } });

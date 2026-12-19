@@ -821,10 +821,15 @@ try {
     steps: document.querySelectorAll("#sheet .link-steps > li").length,
     whatsapp: document.querySelector("#sheet .link-steps .methods a.btn.primary")?.getAttribute("href") ?? "",
     note: Boolean(document.querySelector("#sheet .link-note")),
+    glyph: Boolean(document.querySelector("#sheet-avatar img.glyph")),
+    focused: document.activeElement?.id,
   }));
   check("...the card opens linking WhatsApp, in three steps, the message ready in WhatsApp and to copy",
     sheetShown.title === "קישור וואטסאפ" && sheetShown.steps === 3 && /^link \S+$/.test(message)
-    && sheetShown.whatsapp.startsWith("https://wa.me/") && sheetShown.note, JSON.stringify([message, sheetShown]));
+    && sheetShown.whatsapp.startsWith("https://wa.me/") && sheetShown.note && sheetShown.glyph, JSON.stringify([message, sheetShown]));
+  await app.keyboard.press("Tab");
+  const tabbed = await app.evaluate(() => Boolean(document.activeElement?.closest("#sheet")) && document.activeElement.id !== "sheet-title");
+  check("...its title has focus when it opens (no ring on the close button), and Tab reaches its controls", sheetShown.focused === "sheet-title" && tabbed, JSON.stringify([sheetShown.focused, tabbed]));
   const linking = await comm.call("POST", "/api/source/v1/links", { bearer: eliezer.json.key, origin: null, body: { code: message.split(" ").at(-1).replace(/[^0-9A-Z]/gi, ""), subject: "972500000000", label: "WhatsApp +972…000" } });
   await app.waitForSelector("#sheet[open] .success", { timeout: 15000 }).catch(() => null);
   await app.waitForTimeout(1500);

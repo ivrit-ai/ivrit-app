@@ -241,6 +241,11 @@ body.signed-out .account-only {
   --flip: -1;
 }
 
+/* The sheet's title takes focus when it opens (index.html): it is no control, so no ring. */
+#sheet-title:focus-visible {
+  outline: none;
+}
+
 /* The link sheet, step by step: open WhatsApp, send the message that's ready,
    come back here. */
 .link-steps {
