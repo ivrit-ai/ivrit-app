@@ -577,8 +577,8 @@ Open to comment; each with what it rests on.
     saving, without its checkpoints or progress (seconds, for a minute's sound).
     The difference is the zipformer's word error rate against Turbo's transcript,
     words as the site's benchmark takes them (`bench.words`: punctuation dropped).
-    The transcript keeps it (`made`: compareModel, compareWer; the reader's "How it
-    was made" shows it), and the site gets the numbers only (POST /compare: the
+    The transcript keeps it (`made`: compareModel, compareWer; the reader doesn't
+    show it, for now), and the site gets the numbers only (POST /compare: the
     phone, its processor, Turbo's size, processor, GPU and beams, the lengths and
     times, each model's word count and the edits), never the words, and no one in
     them (no account, no install), so nothing to delete with an account. Admins set
