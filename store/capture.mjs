@@ -288,9 +288,9 @@ try {
 
   // Eliezer linked, with its code, as the user links it.
   await page.click("#tabs [data-view='inbox']");
-  await page.click("#open-sources");
-  await page.click("#sources .source-card .btn.primary");
-  const code = (await (await page.waitForSelector("#sheet[open] .code-box .code", { timeout: 10000 })).textContent()).replace(/[^0-9A-Z]/gi, "");
+  await page.click("#link-card .btn.primary");
+  // The message that's ready to send: "link <code>".
+  const code = (await (await page.waitForSelector("#sheet[open] .code-box .code", { timeout: 10000 })).textContent()).split(" ").at(-1).replace(/[^0-9A-Z]/gi, "");
   await comm.call("POST", "/api/source/v1/links", { bearer: eliezer.json.key, origin: null, body: { code, subject: "972500000567", label: "WhatsApp +972…567" } });
   await page.waitForSelector("#sheet[open] .success", { timeout: 15000 });
   await page.click("#sheet[open] .success .btn.primary");

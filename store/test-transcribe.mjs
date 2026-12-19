@@ -800,6 +800,8 @@ try {
   check("back elsewhere returns to the main screen", await app.locator("#view-transcribe").isVisible() && (await fake(() => window.__fake.minimized)) === 1);
 
   await app.click("#tabs button[data-view='inbox']");
+  const linkCard = await app.waitForSelector("#link-card .link-card", { timeout: 10000 }).catch(() => null);
+  check("Messages offers to link WhatsApp, in a card above the messages", Boolean(linkCard) && (await linkCard.textContent()).includes("קישור וואטסאפ"));
   await app.click("#open-sources");
   await app.waitForSelector("#sources .source-card", { timeout: 10000 }).catch(() => null);
   check("Messages opens Sources, with the Messages tab still lit", await app.locator("#view-sources").isVisible()
@@ -809,16 +811,32 @@ try {
   check("linking goes straight to the code: no notifications step in the way", Boolean(code) && (await fake(() => window.__fake.asked)) === 0);
   await pressBack();
   check("back closes an open sheet first", (await app.locator("#sheet[open]").count()) === 0 && await app.locator("#view-sources").isVisible());
-  await app.click("#sources .source-card .btn.primary");
-  const linkCode = await (await app.waitForSelector("#sheet[open] .code-box .code", { timeout: 8000 })).textContent();
-  const linking = await comm.call("POST", "/api/source/v1/links", { bearer: eliezer.json.key, origin: null, body: { code: linkCode.replace(/[^0-9A-Z]/gi, ""), subject: "972500000000", label: "WhatsApp +972…000" } });
+  await pressBack();
+  check("back from Sources returns to Messages", await app.locator("#view-inbox").isVisible());
+  // The card opens linking itself: open WhatsApp, send the message that's ready, come back.
+  await app.click("#link-card .btn.primary");
+  const message = await (await app.waitForSelector("#sheet[open] .link-steps .code-box .code", { timeout: 8000 })).textContent();
+  const sheetShown = await app.evaluate(() => ({
+    title: document.getElementById("sheet-title").textContent,
+    steps: document.querySelectorAll("#sheet .link-steps > li").length,
+    whatsapp: document.querySelector("#sheet .link-steps .methods a.btn.primary")?.getAttribute("href") ?? "",
+    note: Boolean(document.querySelector("#sheet .link-note")),
+  }));
+  check("...the card opens linking WhatsApp, in three steps, the message ready in WhatsApp and to copy",
+    sheetShown.title === "קישור וואטסאפ" && sheetShown.steps === 3 && /^link \S+$/.test(message)
+    && sheetShown.whatsapp.startsWith("https://wa.me/") && sheetShown.note, JSON.stringify([message, sheetShown]));
+  const linking = await comm.call("POST", "/api/source/v1/links", { bearer: eliezer.json.key, origin: null, body: { code: message.split(" ").at(-1).replace(/[^0-9A-Z]/gi, ""), subject: "972500000000", label: "WhatsApp +972…000" } });
   await app.waitForSelector("#sheet[open] .success", { timeout: 15000 }).catch(() => null);
   await app.waitForTimeout(1500);
   check("once linked, the phone's own question about notifications, asked once", (await fake(() => window.__fake.asked)) === 1
     && (await fake(() => localStorage.getItem("device_id"))) !== null, JSON.stringify([linking.status, linking.json, await fake(() => window.__fake.asked)]));
   if (await app.locator("#sheet[open]").count()) await pressBack();
-  await pressBack();
-  check("back from Sources returns to Messages", await app.locator("#view-inbox").isVisible());
+  check("...and the card is gone", await app.locator("#view-inbox").isVisible() && (await app.locator("#link-card .link-card").count()) === 0);
+  await app.click("#tabs button[data-view='settings']");
+  const linkedRow = await app.waitForSelector("#whatsapp-panel:not([hidden]) .list-row", { timeout: 10000 }).catch(() => null);
+  check("Settings shows the WhatsApp number linked, first", Boolean(linkedRow) && (await linkedRow.textContent()).includes("WhatsApp +972…000")
+    && (await app.evaluate(() => document.querySelector("#view-settings > .panel:not([hidden])")?.id)) === "whatsapp-panel");
+  await app.click("#tabs button[data-view='inbox']");
 
   // --- an admins' broadcast (this phone has notifications now): a pop-up, once, the
   // links in its text live; received, read and clicked counted for the admins

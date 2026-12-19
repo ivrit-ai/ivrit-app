@@ -204,3 +204,115 @@ body.signed-out .account-only {
   width: 56px;
   height: 56px;
 }
+
+/* Linking WhatsApp (web/app.js, linkCard and renderWhatsapp): a card above the
+   messages, and the first section in Settings. */
+.link-card {
+  margin-bottom: 12px;
+}
+
+.whatsapp-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.whatsapp-title img {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+#whatsapp-box > p {
+  margin: 0;
+}
+
+.more-sources {
+  justify-self: start;
+  gap: 4px;
+  padding-inline: 8px;
+}
+
+.more-sources .i {
+  transform: scaleX(var(--flip, 1));
+}
+
+:dir(rtl) .more-sources .i {
+  --flip: -1;
+}
+
+/* The link sheet, step by step: open WhatsApp, send the message that's ready,
+   come back here. */
+.link-steps {
+  display: grid;
+  gap: 20px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.link-steps > li {
+  display: grid;
+  gap: 10px;
+  counter-increment: step;
+}
+
+.link-steps h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font: 600 16px/1.3 var(--font-text);
+}
+
+.link-steps h3::before {
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 14px;
+}
+
+.link-steps .methods,
+.link-steps .status {
+  margin: 0;
+}
+
+/* The message itself ("link 7KQ2M-9XD4P"), to copy: smaller than a bare code. */
+.link-steps .code-box {
+  padding-block: 10px;
+  padding-inline: 16px 10px;
+}
+
+.link-steps .code-box .code {
+  font-size: 17px;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+
+.link-steps .code-box .btn {
+  flex: none;
+}
+
+/* What linking changes (Eliezer's): set apart from the steps, not one of them. */
+.link-note {
+  display: flex;
+  gap: 10px;
+  margin: 20px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.link-note .i {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
