@@ -117,10 +117,11 @@ PLIST
     exit 0
   fi
   # altool finds the key as private_keys/AuthKey_<id>.p8.
-  # altool exits 0 even when Apple rejects the build, so its answer is read.
+  # altool exits 0 even when Apple rejects the build, so its verdict is read
+  # (not any "ERROR" line: Xcode 27's altool logs one even on a good upload).
   API_PRIVATE_KEYS_DIR=$(dirname "$ASC_KEY_PATH") xcrun altool --upload-app --type ios \
     --file "$out/export/App.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tee "$out/upload.log"
-  if grep -q "ERROR" "$out/upload.log" || ! grep -qi "no errors uploading\|upload succeeded" "$out/upload.log"; then
+  if grep -qi "upload failed" "$out/upload.log" || ! grep -qi "no errors uploading\|upload succeeded" "$out/upload.log"; then
     echo "App Store Connect refused the upload (above)" >&2
     exit 1
   fi
