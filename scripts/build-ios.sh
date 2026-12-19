@@ -46,8 +46,10 @@ fi
 
 case $mode in
 simulator)
+  # Apple-silicon simulators only (ARCHS): IvritTurbo is built for arm64 alone
+  # (build-ios-turbo.sh), and the generic destination would link x86_64 too.
   xcodebuild -project "$project" -scheme App -configuration Debug \
-    -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+    -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
     -derivedDataPath "$out/derived" CODE_SIGNING_ALLOWED=NO \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" build
   ;;
