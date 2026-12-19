@@ -568,7 +568,8 @@ Open to comment; each with what it rests on.
     it ahead as any S23 does (PrepareWorker), and the page stops telling them why not.
 
 34. **Short recordings transcribed twice: Turbo, and the zipformer too**
-    (2026-12-18; `LocalTranscribeWorker.compare`, `Compare`, server/compare.py).
+    (2026-12-18; dropped 2026-12-19 before any release, for decision 35: the
+    comparison is made on Eliezer's edges, not on the phones. As it was:
     To learn how far apart the two models are on the recordings people actually
     send (voice messages, mostly), and later to ask those whose recordings set them
     far apart to donate them, a recording Turbo transcribed and no longer than the
@@ -585,7 +586,21 @@ Open to comment; each with what it rests on.
     the length and read the numbers on the admin page (#admin/compare: overall, the
     spread, by length, phone, model and processor, day; every row as CSV). Anything
     that goes wrong only leaves the recording uncompared. The zipformer is bundled
-    in release builds; a phone without it compares nothing.
+    in release builds; a phone without it compares nothing.)
+35. **Online transcriptions compared instead, on Eliezer's edges** (2026-12-19;
+    `compare.wanted`, Eliezer's file_compare.py). The online transcript is the
+    better reference (full Turbo, as users get it) and covers every phone, the
+    iPhone and the website, where decision 34 covered only phones Turbo runs on,
+    at the cost of their battery. A Hebrew file (the zipformer's language) the
+    edges run, no longer than the same setting, goes to them marked "compare". The edge fetches it once, while its
+    lease is kept, and Turbo transcribes that copy; once the segments are handed
+    back (and only then, so a file run again elsewhere is counted once), the edge
+    runs the phones' zipformer (same revision, greedy search, no endpointing, 1.5 s
+    of silence at the end) on its CPU, two threads, about 2 s for a minute of
+    sound, and reports to the server the file came from the same numbers
+    (platform "edge", its instance as the device; Turbo's time is its run, with
+    speakers). The admin page and its setting stay as they were, by edge where
+    they were by phone. Files RunPod runs are not compared.
 
 ## Verified, and not yet
 

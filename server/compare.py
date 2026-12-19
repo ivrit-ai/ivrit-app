@@ -1,13 +1,14 @@
-"""Short recordings transcribed twice on the phone: by Turbo, as the user gets it, and by
-the zipformer too, to see how far apart the two models are (and, later, to ask the
-users whose recordings set them far apart to donate them).
+"""Short recordings transcribed twice: by Turbo, as the user gets it, and by the zipformer
+too, to see how far apart the two models are (and, later, to ask the users whose
+recordings set them far apart to donate them).
 
-The Android app asks how short (GET /compare/settings: up to `seconds`, 0 for none,
-which admins set on the admin page), and reports each one it compared (POST /compare):
-numbers only, never the words, and no one in it (no account, no install). The phone
-keeps the same number with the transcript ("made": compareWer), where a later request
-to donate can find it. Admins read the numbers at GET /admin/compare (the admin page),
-and every row at GET /admin/compare/rows (which the admin page saves as CSV).
+On Eliezer's edges: a Hebrew file the edges run, up to `seconds` long (0 for none, which
+admins set on the admin page), goes to them marked "compare" (wanted()); after handing
+back Turbo's segments, the edge runs the zipformer the apps carry over the same sound on
+its CPU and reports here (POST /compare; platform "edge", its instance as the device):
+numbers only, never the words, and no one in it (no account). Admins read the numbers at
+GET /admin/compare (the admin page), and every row at GET /admin/compare/rows (which the
+admin page saves as CSV).
 """
 
 import json
@@ -28,7 +29,9 @@ logger = logging.getLogger(__name__)
 SETTING = "compare_seconds"
 DEFAULT_SECONDS = 60
 MAX_SECONDS = 600
-PLATFORMS = {"android"}
+PLATFORMS = {"edge"}
+# The zipformer's language: other files the edges run are not compared.
+LANGUAGE = "he"
 PROCESSORS = {"gpu", "cpu"}
 NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
 WINDOW_DAYS = 90
@@ -147,7 +150,7 @@ def stats(rows: list) -> dict:
             {"upTo": LENGTH_EDGES[i] if i < len(LENGTH_EDGES) else None, **summary(g)}
             for i, g in enumerate(length_rows)
         ],
-        "devices": grouped(rows, lambda r: f"{r['device']}" + (f" · {r['soc']}" if r["soc"] else "")),
+        "devices": grouped(rows, lambda r: r["device"]),
         "runs": grouped(rows, lambda r: " · ".join(x for x in (r["model"], r["processor"], r["gpu"]) if x)),
         "days": sorted(grouped(rows, lambda r: r["day"]), key=lambda g: g["key"]),
         "recent": [dict(r) for r in rows[-RECENT:][::-1]],
@@ -157,6 +160,12 @@ def stats(rows: list) -> dict:
 async def seconds_now(db) -> int:
     row = await db.get_setting(SETTING)
     return json.loads(row["value"]) if row else DEFAULT_SECONDS
+
+
+async def wanted(db, language: str, duration: float) -> bool:
+    """Whether a recording in this language and this long is to be compared: Hebrew (the
+    zipformer's), up to the length admins set."""
+    return language == LANGUAGE and 0 < duration <= await seconds_now(db)
 
 
 def install(app: FastAPI, db, app_user):
@@ -169,11 +178,6 @@ def install(app: FastAPI, db, app_user):
         if not shared_files.is_admin(email):
             return None, JSONResponse({"error": "errorNotAdmin"}, status_code=403)
         return email, None
-
-    @app.get("/compare/settings", include_in_schema=False)
-    async def settings_for_phones():
-        """{seconds}: recordings up to this long are transcribed twice; 0, none."""
-        return JSONResponse({"seconds": await seconds_now(db)}, headers={"Cache-Control": "no-store"})
 
     @app.post("/compare", include_in_schema=False)
     async def report(request: Request):

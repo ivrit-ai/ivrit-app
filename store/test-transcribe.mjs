@@ -1043,9 +1043,9 @@ try {
   await iphone.close();
   await server("/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ localOnly: false }) });
 
-  // --- the admin page: Turbo against the small model. Phones report short recordings
-  // transcribed by both (numbers only); an admin sets how short and reads them. The
-  // server takes ada (its cookie) for the admin, in a browser of her own.
+  // --- the admin page: Turbo against the small model. Eliezer's edges report short
+  // recordings transcribed by both (numbers only); an admin sets how short and reads them.
+  // The server takes ada (its cookie) for the admin, in a browser of her own.
   const adminContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "he-IL" });
   await adminContext.addInitScript((session) => {
     if (!localStorage.getItem("app_session")) localStorage.setItem("app_session", JSON.stringify({ ...session, renewed_at: Date.now() }));
@@ -1055,26 +1055,26 @@ try {
   await adminPage.goto(`${origin}/__test/login?email=ada@example.com&sub=ada-sub&to=/`);
   const comparison = (device, audioSeconds, words, otherWords, edits) => adminPage.evaluate((body) => fetch("/compare", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-  }).then((r) => r.status), { platform: "android", app: "0.1.0 (340)", device, soc: "QTI SM8650", model: "q8_0", processor: "gpu",
-    gpu: "OpenCL Adreno 750", beams: 5, otherModel: "ivrit-ai/zipformer2-66m-streaming-he", audioSeconds, seconds: 10, otherSeconds: 1.5,
+  }).then((r) => r.status), { platform: "edge", app: "ivrit 0.2.10", device, model: "ivrit-ai/whisper-large-v3-turbo-ct2",
+    processor: "gpu", gpu: "Tesla T4", otherModel: "ivrit-ai/zipformer2-66m-streaming-he", audioSeconds, seconds: 10, otherSeconds: 1.5,
     words, otherWords, edits });
-  const kept = [await comparison("samsung SM-F956B", 24, 40, 38, 6), await comparison("samsung SM-F956B", 50, 100, 100, 0),
-    await comparison("Xiaomi 24129PN74G", 8, 10, 4, 7)];
+  const kept = [await comparison("azure-1-t4", 24, 40, 38, 6), await comparison("azure-1-t4", 50, 100, 100, 0),
+    await comparison("azure-2-t4", 8, 10, 4, 7)];
   await adminPage.goto(`${origin}/#admin/compare`);
   const adminText = await adminPage.waitForFunction(() => document.querySelector(".tr-usage .tr-figures")?.closest("#tr-screen, body")?.innerText, null, { timeout: 20000 })
     .then((h) => h.jsonValue()).catch(() => "");
   await adminPage.screenshot({ path: path.join(OUT, "bt-12-admin-compare.png"), fullPage: true });
-  check("the admin page shows Turbo against the small model: how many, how far apart, by phone",
-    kept.every((s) => s === 204) && adminText.includes("טורבו מול המודל הקטן") && adminText.includes("samsung SM-F956B · QTI SM8650")
-      && adminText.includes("Xiaomi 24129PN74G") && /הקלטות\s*3/.test(adminText) && adminText.includes("70%"),
+  check("the admin page shows Turbo against the small model: how many, how far apart, by edge",
+    kept.every((s) => s === 204) && adminText.includes("טורבו מול המודל הקטן") && adminText.includes("azure-1-t4")
+      && adminText.includes("azure-2-t4") && /הקלטות\s*3/.test(adminText) && adminText.includes("70%"),
     `${kept} ${adminText.slice(0, 300)}`);
   // A first sign-in asks whether to keep short recordings in Drive: no.
   if (await adminPage.isVisible("#confirm[open]")) await adminPage.click("#confirm button:not(#confirm-ok)");
   await adminPage.fill("section.card input[type=number]", "30");
   await adminPage.click("section.card form button[type=submit]");
-  await adminPage.waitForFunction(() => fetch("/compare/settings").then((r) => r.json()).then((b) => b.seconds === 30), null, { timeout: 10000, polling: 500 }).catch(() => null);
-  const told = await adminPage.evaluate(() => fetch("/compare/settings").then((r) => r.json()));
-  check("...and sets how short a recording is for it, which phones are told", told.seconds === 30, JSON.stringify(told));
+  await adminPage.waitForFunction(() => fetch("/admin/compare").then((r) => r.json()).then((b) => b.seconds === 30), null, { timeout: 10000, polling: 500 }).catch(() => null);
+  const told = await adminPage.evaluate(() => fetch("/admin/compare").then((r) => r.json()));
+  check("...and sets how short a recording is for it", told.seconds === 30, JSON.stringify({ seconds: told.seconds }));
   await adminContext.close();
 
   // --- deleting the account, from Settings, where push is missing as in Android's web view:

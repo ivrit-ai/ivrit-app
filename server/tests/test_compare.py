@@ -1,9 +1,10 @@
-"""End to end: short recordings transcribed twice on the phone (compare.py), on the real
-server (tests/hub_harness.py) with Postgres (Docker). Checks: the length phones are told,
-by default and as an admin sets it (admins only, within bounds); reports kept as numbers,
-their WER worked out here; what is refused (not a report, another platform, edits that
-cannot be, too long, no words); the admins' numbers (the total, WER's spread, by length,
-by phone, by run, by day, the latest) and every row, for admins only.
+"""End to end: short recordings transcribed twice on Eliezer's edges (compare.py), on the real
+server (tests/hub_harness.py) with Postgres (Docker). Checks: the length, by default and as
+an admin sets it (admins only, within bounds); the edges' reports kept as numbers, their WER
+worked out here; what is refused (not a report, another platform, edits that cannot be, too
+long, no words); the admins' numbers (the total, WER's spread, by length, by edge, by run,
+by day, the latest) and every row, for admins only. (That the edges get short Hebrew files
+marked to compare: tests/test_hub_mode.py.)
 
     python tests/test_compare.py
 """
@@ -30,14 +31,12 @@ ADMIN, ANA = "ada@example.com", "ana@example.com"
 
 def comparison(**changes):
     body = {
-        "platform": "android",
-        "app": "0.1.0 (340)",
-        "device": "samsung SM-F956B",
-        "soc": "QTI SM8650",
-        "model": "q8_0",
+        "platform": "edge",
+        "app": "ivrit 0.2.10",
+        "device": "azure-1-t4",
+        "model": "ivrit-ai/whisper-large-v3-turbo-ct2",
         "processor": "gpu",
-        "gpu": "OpenCL Adreno 750",
-        "beams": 5,
+        "gpu": "Tesla T4",
         "otherModel": "ivrit-ai/zipformer2-66m-streaming-he",
         "audioSeconds": 24.5,
         "seconds": 9.8,
@@ -108,7 +107,7 @@ def main():
             return False
 
     def told():
-        status, body = api.call("GET", "/compare/settings")
+        status, body = api.call("GET", "/admin/compare", ADMIN)
         return json.loads(body)["seconds"] if status == 200 else status
 
     def report(body):
@@ -127,8 +126,9 @@ def main():
                         "FROM model_comparisons ORDER BY id")
             return sql.fetchall()
 
-        # --- the length phones are told
-        check("phones are told a minute, signed out too, until an admin says otherwise", told() == 60, told())
+        # --- the length
+        check("a minute, until an admin says otherwise", told() == 60, told())
+        check("the phones' setting is gone", api.call("GET", "/compare/settings")[0] in (404, 405))
         refused = [
             api.call("POST", "/admin/compare/settings", ANA, body={"seconds": 30})[0],
             api.call("POST", "/admin/compare/settings", body={"seconds": 30})[0],
@@ -137,21 +137,20 @@ def main():
         bad = [api.call("POST", "/admin/compare/settings", ADMIN, body={"seconds": s})[0] for s in (-1, 601, 2.5, "x", None)]
         check("...between none and ten minutes, whole seconds", bad == [400] * 5 and told() == 60, (bad, told()))
         status = api.call("POST", "/admin/compare/settings", ADMIN, body={"seconds": 45})[0]
-        check("an admin's length is the one phones are told", status == 200 and told() == 45, (status, told()))
+        check("an admin sets the length", status == 200 and told() == 45, (status, told()))
         api.call("POST", "/admin/compare/settings", ADMIN, body={"seconds": 0})
         check("...none at all, too", told() == 0, told())
 
         # --- reports
         status = report(comparison())
-        check("a comparison is kept, as numbers, its WER worked out here", status == 204 and rows() == [
-            ("samsung SM-F956B", "QTI SM8650", "q8_0", "gpu", 5, 24.5, 40, 38, 6, 0.15)], (status, rows()))
-        report(comparison(device="Xiaomi 24129PN74G", soc="QTI SM8750", audioSeconds=8, words=10, otherWords=4, edits=7,
-                          processor="cpu", gpu=None, beams=1))
+        check("an edge's comparison is kept, as numbers, its WER worked out here", status == 204 and rows() == [
+            ("azure-1-t4", None, "ivrit-ai/whisper-large-v3-turbo-ct2", "gpu", None, 24.5, 40, 38, 6, 0.15)], (status, rows()))
+        report(comparison(device="azure-2-t4", audioSeconds=8, words=10, otherWords=4, edits=7, processor="cpu", gpu=None))
         report(comparison(audioSeconds=50, words=100, otherWords=100, edits=0, wer=0.9))
         report(comparison(device="=cmd|' /C calc'!A0", audioSeconds=58, words=20, otherWords=20, edits=1))
         before = len(rows())
         refused = [
-            report(comparison(platform="ios")),
+            report(comparison(platform="android")),
             report(comparison(edits=1)),  # 40 words against 38: at least 2 edits
             report(comparison(edits=79)),  # at most 78
             report(comparison(audioSeconds=601)),
@@ -160,9 +159,9 @@ def main():
             report(comparison(device=None)),
             api.call("POST", "/compare", raw=b"not json", headers={"Content-Type": "application/json"})[0],
         ]
-        check("not one (another platform, edits that cannot be, too long, no words, a bad model, no phone, not JSON): 400",
+        check("not one (a phone's, edits that cannot be, too long, no words, a bad model, no device, not JSON): 400",
               refused == [400] * 8 and len(rows()) == before, (refused, len(rows()), before))
-        check("...a WER the phone sends is not taken: worked out here", rows()[2][9] == 0.0, rows()[2])
+        check("...a WER the edge sends is not taken: worked out here", rows()[2][9] == 0.0, rows()[2])
 
         # --- the admins' numbers
         check("the numbers are for admins only",
@@ -181,10 +180,10 @@ def main():
               n.get("wer", {}).get("counts") == [1, 1, 0, 1, 0, 0, 1, 0], n.get("wer"))
         check("...by length", [g["count"] for g in n.get("lengths", [])] == [1, 0, 1, 0, 2, 0], n.get("lengths"))
         devices = {g["key"]: g["count"] for g in n.get("devices", [])}
-        check("...by phone, with its processor", devices.get("samsung SM-F956B · QTI SM8650") == 2
-              and devices.get("Xiaomi 24129PN74G · QTI SM8750") == 1, devices)
+        check("...by edge", devices.get("azure-1-t4") == 2 and devices.get("azure-2-t4") == 1, devices)
         check("...by run (model, processor, GPU)", {g["key"] for g in n.get("runs", [])}
-              == {"q8_0 · gpu · OpenCL Adreno 750", "q8_0 · cpu"}, n.get("runs"))
+              == {"ivrit-ai/whisper-large-v3-turbo-ct2 · gpu · Tesla T4", "ivrit-ai/whisper-large-v3-turbo-ct2 · cpu"},
+              n.get("runs"))
         check("...by day, and the latest first", len(n.get("days", [])) == 1 and n.get("recent", [{}])[0].get("words") == 20,
               (n.get("days"), n.get("recent", [])[:1]))
         check("...and the setting, who set it", n.get("seconds") == 0 and n.get("setBy") == ADMIN, (n.get("seconds"), n.get("setBy")))
@@ -192,7 +191,7 @@ def main():
         table = json.loads(body) if status == 200 else {}
         check("every row, for analysis (the admin page saves it as CSV)",
               table.get("columns", [])[:3] == ["at", "day", "platform"] and len(table.get("rows", [])) == 4
-              and table["rows"][0][table["columns"].index("device")] == "samsung SM-F956B", table)
+              and table["rows"][0][table["columns"].index("device")] == "azure-1-t4", table)
     finally:
         if pg:
             pg.close()
