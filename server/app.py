@@ -5548,9 +5548,12 @@ async def transcribe_job(job_desc, hub_entry=None):
             selected_model = lang_cfg["ct2_model"]
             log_message(f"{job_desc.user_email}: job {job_id} runs on Eliezer's edges, model {selected_model}")
             service = "edges"
+            # A short one is transcribed by the zipformer too, on the edge (compare.py).
+            compare_it = await compare.wanted(db, job_desc.language, duration)
 
             def transcribe(diarize, attach):
-                spec = {"url": media_url(job_id), "model": selected_model, "engine": "stable-whisper", "diarize": diarize}
+                spec = {"url": media_url(job_id), "model": selected_model, "engine": "stable-whisper", "diarize": diarize,
+                        "compare": compare_it}
                 return hub.transcribe_on_edge(hub_entry, job_id, spec, attach=attach, on_progress=progress_callback)
 
             segs = transcribe(diarize=True, attach=bool((hub_entry["backend"] or {}).get("edge")))

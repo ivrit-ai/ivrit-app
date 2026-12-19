@@ -223,8 +223,6 @@ public class LocalTranscribeWorker extends Worker {
                 // Past here (not thrown out of it), Turbo did not fail.
                 inTurbo = false;
             }
-            // A short recording Turbo transcribed: the zipformer too, to see how far apart they are.
-            if (segments != null && !benchmark) compare(context, source, duration, segments);
             if (segments == null) segments = transcribe(context, source, duration);
             if (benchmark) bench.getJSONObject("conditions").put("end", Benchmark.conditions(context));
             if (isStopped()) {
@@ -430,65 +428,6 @@ public class LocalTranscribeWorker extends Worker {
                 .put("speakers", false);
             // A run resumed from a checkpoint took longer than this part of it.
             if (from == 0) made.put("seconds", (System.currentTimeMillis() - started) / 1000.0);
-            return Segments.segments(all.pieces(), all.times());
-        } finally {
-            stream.release();
-        }
-    }
-
-    /**
-     * A short recording Turbo transcribed (up to Compare.seconds, the site's say),
-     * transcribed by the zipformer too: how far apart the two are in words, Turbo's
-     * the reference, kept with the transcript (made: compareModel, compareWer) and sent
-     * to the site as numbers (Compare.report). A minute of sound takes the zipformer
-     * seconds; anything wrong only leaves it uncompared.
-     */
-    private void compare(Context context, Uri source, double duration, JSONArray segments) {
-        try {
-            if (duration <= 0 || duration > Compare.MAX_SECONDS || made == null || !LocalModel.ready(context)) return;
-            if (duration > Compare.seconds(context)) return;
-            List<String> words = Compare.words(Compare.text(segments));
-            if (words.isEmpty()) return;
-            long started = System.currentTimeMillis();
-            List<String> other = Compare.words(Compare.text(zipformer(context, source)));
-            double otherSeconds = (System.currentTimeMillis() - started) / 1000.0;
-            int edits = Compare.edits(words, other);
-            made.put("compareModel", Compare.OTHER_MODEL)
-                .put("compareWer", Math.round(10000.0 * edits / words.size()) / 10000.0);
-            Compare.report(context, new JSONObject()
-                .put("model", made.optString("quantization"))
-                .put("processor", made.optString("processor"))
-                .put("gpu", made.optString("gpu"))
-                .put("beams", made.optInt("beams"))
-                .put("otherModel", Compare.OTHER_MODEL)
-                .put("audioSeconds", duration)
-                .put("seconds", made.has("seconds") ? made.getDouble("seconds") : JSONObject.NULL)
-                .put("otherSeconds", otherSeconds)
-                .put("words", words.size())
-                .put("otherWords", other.size())
-                .put("edits", edits));
-        } catch (Exception | LinkageError e) {
-            Log.w(TAG, "could not compare with the zipformer", e);
-        }
-    }
-
-    /** The zipformer's segments for the whole recording, as transcribe() makes them, without its checkpoints or progress. */
-    private JSONArray zipformer(Context context, Uri source) throws Exception {
-        OnlineRecognizer recognizer = LocalModel.recognizer(context);
-        OnlineStream stream = recognizer.createStream("");
-        try {
-            int[] rate = {16000};
-            AudioDecoder.decode(context, source, 0, (samples, sampleRate, at) -> {
-                if (isStopped()) throw new InterruptedException("stopped");
-                rate[0] = sampleRate;
-                stream.acceptWaveform(samples, sampleRate);
-                while (recognizer.isReady(stream)) recognizer.decode(stream);
-            });
-            // The tail, padded with silence, as transcribe() does.
-            stream.acceptWaveform(new float[rate[0] * 3 / 2], rate[0]);
-            stream.inputFinished();
-            while (recognizer.isReady(stream)) recognizer.decode(stream);
-            Checkpoint all = new Checkpoint().plus(recognizer.getResult(stream), 0);
             return Segments.segments(all.pieces(), all.times());
         } finally {
             stream.release();

@@ -1,10 +1,10 @@
 // The admins' panel (#admin/<section>), a sidebar of sections:
 // - usage: the Android app's (server/usage.py): people and opens over a day, a week, a
 //   month and more, day by day, and which notifications are tapped;
-// - compare: short recordings phones transcribed with Turbo and the small model too
-//   (server/compare.py): how long a recording may be for it, and how far apart the two
-//   came out, overall, by length, by phone, by model and processor, by day; every row
-//   saved as CSV;
+// - compare: short recordings transcribed with Turbo and the small model too, on
+//   Eliezer's edges (server/compare.py): how long a recording may be for it, and how far
+//   apart the two came out, overall, by length, by edge, by model and processor, by day;
+//   every row saved as CSV;
 // - messages: one-time pop-ups to everyone (Communicator's broadcasts), a test to
 //   oneself first, and each one sent with its own history (#admin/messages/<id>);
 // - quotas: weekly quota caps raised for someone (a person looked up, their cap set or
@@ -351,7 +351,7 @@ function comparisons(c) {
   const save = async () => {
     try {
       const { columns, rows } = await host.server("/admin/compare/rows");
-      // A cell a spreadsheet would run as a formula (a phone names its own model) stays text.
+      // A cell a spreadsheet would run as a formula (a device names itself) stays text.
       const cell = (v) => {
         const text = v === null || v === undefined ? "" : String(v);
         const safe = /^[=+\-@]/.test(text) && typeof v === "string" ? `'${text}` : text;

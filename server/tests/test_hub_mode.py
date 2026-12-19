@@ -204,6 +204,7 @@ class FakeEdge:
         self.no_speakers = False
         self.runs = 0
         self.fetches = []
+        self.specs = []
         self.stopped = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -225,6 +226,7 @@ class FakeEdge:
     def _run(self, task):
         self.runs += 1
         spec = task["spec"]
+        self.specs.append(spec)
         try:
             with urllib.request.urlopen(spec["url"], timeout=10) as r:
                 size = len(r.read())
@@ -709,6 +711,9 @@ def main():
               (on_edge, edge_runs(), rp.runs - runs_before))
         check("...the edge fetching it by a signed link", edge_fetches() and edge_fetches()[0][1] == 200
               and "?t=" in edge_fetches()[0][0], edge_fetches())
+        edge_specs = [s for e in edges for s in e.specs]
+        check("...marked to compare with the zipformer: 25 s, within the default minute (compare.py)",
+              edge_specs and edge_specs[0].get("compare") is True, edge_specs)
         if on_edge:
             saved = json.loads(gzip.decompress(open(os.path.join(data, "rt-gil", f"{on_edge['results_id']}.json.gz"), "rb").read()))
             check("...its transcript in Drive, with its speakers",
@@ -716,6 +721,14 @@ def main():
                   saved["results"][:1])
         pools = hubq.execute("SELECT count(*) FROM edge_tasks").fetchone()
         check("...and the hub keeps nothing of it after", pools == (0,), pools)
+
+        # Yiddish, as short: on an edge too, but not compared (the zipformer is Hebrew's).
+        # The form's last "language" is the one taken.
+        api.upload("gil@example.com", make_audio("yiddish.ogg", 25), "yiddish.ogg", extra=(("language", "yi"),))
+        wait_until(lambda: ready(api, "gil@example.com", "yiddish.ogg"), 60)
+        yiddish = [s for e in edges for s in e.specs if "yi-whisper" in s["model"]]
+        check("...a file in another language is not marked to compare",
+              len(yiddish) == 1 and yiddish[0].get("compare") is False, yiddish)
 
         # Too little speech for speakers, on an edge too: the words, without them.
         for e in edges:

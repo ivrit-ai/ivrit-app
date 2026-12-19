@@ -95,15 +95,6 @@ final class Store {
         return prefs(context).getString("files_folder_name", "");
     }
 
-    /** Recordings up to this long are compared with the zipformer (Compare), as the site last said; 0: none. */
-    static void setCompareSeconds(Context context, int seconds) {
-        prefs(context).edit().putInt("compare_seconds", Math.max(0, seconds)).apply();
-    }
-
-    static int compareSeconds(Context context) {
-        return prefs(context).getInt("compare_seconds", 60);
-    }
-
     /** A recording was transcribed on this phone (PrepareWorker.relevant). */
     static void setUsedOnDevice(Context context) {
         prefs(context).edit().putBoolean("used_on_device", true).apply();
