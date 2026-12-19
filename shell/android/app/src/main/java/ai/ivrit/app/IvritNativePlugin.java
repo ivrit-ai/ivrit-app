@@ -76,7 +76,7 @@ public class IvritNativePlugin extends Plugin {
         // Turbo ready ahead where this phone transcribes recordings (on Wi-Fi, charging);
         // its downloads let go where it does not (a benchmark's too, once none runs).
         PrepareWorker.schedule(getContext());
-        if (!Turbo.supported(getContext()) || !Turbo.galaxy() && LocalTranscribeWorker.TURN.availablePermits() > 0) {
+        if (!Turbo.supported(getContext()) || !Turbo.known() && LocalTranscribeWorker.TURN.availablePermits() > 0) {
             Turbo.forgetAll(getContext());
         }
     }
@@ -134,14 +134,14 @@ public class IvritNativePlugin extends Plugin {
 
     /**
      * Whether this phone transcribes recordings with the Turbo model, and if not why: {offered,
-     * why: "android" | "processor" | "memory" | "library" (Turbo.unsupported), "phone" (not a
-     * Galaxy S23 or later: Turbo.galaxy), or "slow" | "failing" (given up here: Turbo.off);
+     * why: "android" | "processor" | "memory" | "library" (Turbo.unsupported), "phone" (not one
+     * Turbo is known on: Turbo.known), or "slow" | "failing" (given up here: Turbo.off);
      * null where it does}. The page tells the user once.
      */
     private JSObject turbo() {
         Context context = getContext();
         String why = Turbo.unsupported(context);
-        if (why == null && !Turbo.galaxy()) why = "phone";
+        if (why == null && !Turbo.known()) why = "phone";
         if (why == null) why = Turbo.off(context);
         return new JSObject().put("offered", why == null).put("why", why);
     }
@@ -152,7 +152,7 @@ public class IvritNativePlugin extends Plugin {
         if (LocalModel.bundled(getContext())) features.put("bundledModel");
         // The benchmark on any phone that can run Turbo; its settings where it transcribes recordings.
         if (Turbo.supported(getContext())) features.put("benchmark");
-        if (Turbo.supported(getContext()) && Turbo.galaxy()) features.put("turboModel");
+        if (Turbo.supported(getContext()) && Turbo.known()) features.put("turboModel");
         return features;
     }
 
@@ -167,7 +167,7 @@ public class IvritNativePlugin extends Plugin {
     @PluginMethod
     public void onDeviceModel(PluginCall call) {
         Context context = getContext();
-        if (!Turbo.supported(context) || !Turbo.galaxy()) {
+        if (!Turbo.supported(context) || !Turbo.known()) {
             call.reject("this phone cannot run the Turbo model", "unsupported");
             return;
         }

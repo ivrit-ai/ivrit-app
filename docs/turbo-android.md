@@ -547,6 +547,26 @@ Open to comment; each with what it rests on.
     the reader shows it ("How it was made"). The iPhone keeps the page's
     transcription without Drive for now.
 
+33. **Recordings on the S23s' processors too, in any phone** (2026-12-18;
+    `Turbo.known`, `Turbo.chip`). Decision 31's rule is by Samsung's model number;
+    a Galaxy Z Fold5 or Flip5 runs the S23's processor, a Fold6 or Flip6 the S24
+    Ultra's, a Fold7 the S25's, with the same GPU and Samsung's same drivers, and
+    was left out only by its number. So Turbo transcribes recordings, Android 13 on,
+    on a Galaxy S23 or later (`Turbo.galaxy`, as before) or on any phone whose
+    `Build.SOC_MODEL` is one of those: Snapdragon 8 Gen 2, 8 Gen 3, 8 Elite and 8
+    Elite Gen 5 (SM8550, SM8650, SM8750, SM8850; Adreno 740-840) or Exynos 2400
+    (s5e9945, Xclipse 940). That takes in other makers' phones on those chips too
+    (a OnePlus 11 or 12, a Xiaomi 14 or 15): the GPU check (decision 10) and the
+    zipformer's fallback (decision 28) stand between a driver unlike Samsung's and a
+    user's recording. The one data point beyond the S series before it: a Z Fold
+    (SM-F971B, Adreno 840) at build 278, a 31-minute recording in 31 minutes, on
+    OpenCL with beam search and speakers. Not taken in: the Exynos 2500 (the Z
+    Flip7: a GPU not yet tried), MediaTek's (Mali: a Xiaomi 14T, Dimensity 8300, took
+    the 297-second speed test in 515 s at build 279), Google's Tensors (decision 23:
+    the Pixel 8a 392 s, the 6 and 7 timed out, the 10 751 s), and the Snapdragon 8s
+    editions (smaller GPUs). Phones that were not offered Turbo and now are download
+    it ahead as any S23 does (PrepareWorker), and the page stops telling them why not.
+
 ## Verified, and not yet
 
 Built: `scripts/build-android.sh` makes the signed AAB and APK with the native

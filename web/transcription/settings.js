@@ -323,8 +323,9 @@ async function phoneModel(host, onModel) {
 }
 
 // How fast this phone (or computer, in its browser) transcribes, and how it does
-// among others: on phones that run Turbo for the speed test only too (not a Galaxy
-// S23 or later), and in a browser that runs Turbo on its GPU.
+// among others: on phones that run Turbo for the speed test only too (not one it is
+// known on: a Galaxy S23 or later, or a phone with their processors), and in a
+// browser that runs Turbo on its GPU.
 function benchmarkLinks({ el }) {
   const computer = !self.Capacitor?.isNativePlatform?.();
   return el("div", { class: "row" }, [
