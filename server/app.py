@@ -90,6 +90,7 @@ import hub
 import media_store
 import app_site
 import bench
+import compare
 import shared_files
 import usage
 
@@ -6455,6 +6456,7 @@ if APP_SITE:
 if APP_SITE:
     shared_files.install(app, db, app_user, WeeklyQuota())
     usage.install(app, db, app_user, usage.mirror_to(ph))
+    compare.install(app, db, app_user)
     app_site.install_routes(app, GOOGLE_CLIENT_ID)
     bench.install(app, db)
     app_site.mount_pages(app)

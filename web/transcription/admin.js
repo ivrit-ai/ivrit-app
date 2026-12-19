@@ -1,6 +1,10 @@
 // The admins' panel (#admin/<section>), a sidebar of sections:
 // - usage: the Android app's (server/usage.py): people and opens over a day, a week, a
 //   month and more, day by day, and which notifications are tapped;
+// - compare: short recordings phones transcribed with Turbo and the small model too
+//   (server/compare.py): how long a recording may be for it, and how far apart the two
+//   came out, overall, by length, by phone, by model and processor, by day; every row
+//   saved as CSV;
 // - messages: one-time pop-ups to everyone (Communicator's broadcasts), a test to
 //   oneself first, and each one sent with its own history (#admin/messages/<id>);
 // - quotas: weekly quota caps raised for someone (a person looked up, their cap set or
@@ -24,7 +28,7 @@ let path = "";
 const day = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
 const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
-const SECTIONS = ["usage", "messages", "quotas", "shared"];
+const SECTIONS = ["usage", "compare", "messages", "quotas", "shared"];
 
 // path: what follows #admin/ ("", "usage", "messages/<id>"...). The panel stays as it
 // is from one section to another; only its body changes.
@@ -71,6 +75,7 @@ async function load() {
 async function draw(section, id) {
   const { el } = host;
   if (section === "usage") return usage(await host.server("/admin/usage"));
+  if (section === "compare") return comparisons(await host.server("/admin/compare"));
   if (section === "quotas") return quotas(await host.server("/admin/quota"));
   if (section === "shared") return sharedFiles(await host.server("/admin/shared"));
   // Messages are Communicator's, which has its own ADMIN_EMAILS.
@@ -129,14 +134,22 @@ function niceMax(value) {
   return [1, 2, 5, 10].map((m) => m * power).find((m) => m >= value);
 }
 
-function usage(u) {
+// Numbers in rows, the first column a name and the rest numbers.
+function table(head, rows) {
   const { el } = host;
-  const table = (head, rows) => el("table", { class: "tr-table" }, [
+  return el("table", { class: "tr-table" }, [
     el("thead", {}, el("tr", {}, head.map((h, i) => el("th", { class: i ? "num" : "", text: h })))),
     el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c, i) => el("td", { class: i ? "num" : "", text: c }))))),
   ]);
-  // Every number a chart draws is also in a table, for whoever cannot read the chart.
-  const asTable = (head, rows) => el("details", { class: "tr-usage-table" }, [el("summary", { class: "muted", text: tr("usageTable") }), table(head, rows)]);
+}
+
+// Every number a chart draws is also in a table, for whoever cannot read the chart.
+function asTable(head, rows) {
+  return host.el("details", { class: "tr-usage-table" }, [host.el("summary", { class: "muted", text: tr("usageTable") }), table(head, rows)]);
+}
+
+function usage(u) {
+  const { el } = host;
   const title = el("h3", { text: tr("usageTitle") });
   if (!u.since) return el("section", { class: "card stack" }, [title, el("p", { class: "muted", text: tr("usageNone") })]);
   const days = everyDay(u.days, u.since > daysBefore(u.today, 89) ? u.since : daysBefore(u.today, 89), u.today);
@@ -295,6 +308,100 @@ function kindBars(notifications) {
       bar(n.shown, 1, tr("usageShown")),
       bar(n.tapped, 2, tr("usageTapped")),
     ])),
+  ]);
+}
+
+// ------------------------------------------------------------------ Turbo against the small model
+
+const share = (x) => (x === null || x === undefined ? "–" : `${(100 * x).toFixed(x > 0 && x < 0.1 ? 1 : 0)}%`);
+const pace = (x) => (x ? tr("comparePace", { pace: x.toFixed(2) }) : "–");
+
+function comparisons(c) {
+  const { el } = host;
+  const t = c.total;
+  const seconds = el("input", { class: "tr-input", type: "number", min: "0", max: String(c.max), step: "1", required: true, dir: "ltr", value: String(c.seconds) });
+  const form = el("form", { class: "row" }, [
+    el("label", { class: "tr-field grow" }, [el("span", { class: "muted", text: tr("compareSeconds", { max: c.max }) }), seconds]),
+    el("button", { class: "btn primary small", type: "submit", text: tr("save") }),
+  ]);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(() => host.server("/admin/compare/settings", { method: "POST", body: { seconds: Number(seconds.value) } }), "compareSaved");
+  });
+  const setting = el("section", { class: "card stack" }, [
+    el("h3", { text: tr("compareTitle") }),
+    el("p", { class: "muted", text: tr("compareIntro") }),
+    form,
+    el("p", { class: "muted", text: c.setBy ? tr("compareSetBy", { who: c.setBy, when: when(c.setAt) }) : tr("compareDefault", { seconds: c.default }) }),
+  ]);
+  if (!t.count) return el("div", { class: "stack" }, [setting, el("section", { class: "card stack" }, [el("p", { class: "muted", text: tr("compareNone") })])]);
+  // Each group's row: its name, then how many, the mean and median difference, how
+  // many far apart, and each model's time against the recording's.
+  const head = (name) => [name, tr("compareCount"), tr("compareMean"), tr("compareMedian"), tr("compareFarShort", { percent: share(c.far) }), tr("compareTurboPace"), tr("compareOtherPace")];
+  const row = (name, g) => [name, count(g.count), share(g.mean), share(g.median), count(g.far), pace(g.pace), pace(g.otherPace)];
+  const spread = c.wer.counts;
+  const most = Math.max(...spread, 1);
+  const spreadName = (i) => (i === 0 ? tr("compareSame")
+    : i <= c.wer.edges.length ? tr("compareUpTo", { percent: share(c.wer.edges[i - 1]) }) : tr("compareOver", { percent: share(c.wer.edges.at(-1)) }));
+  const lengthName = (g, i) => (g.upTo ? tr("compareLengthUpTo", { seconds: g.upTo }) : tr("compareLengthOver", { seconds: c.lengths[i - 1].upTo }));
+  // Every day of the window, those with no comparison too, for the chart.
+  const counted = new Map(c.days.map((d) => [d.key, d]));
+  const days = [];
+  for (let d = c.since; d <= c.days.at(-1).key; d = daysBefore(d, -1)) days.push({ day: d, count: counted.get(d)?.count ?? 0 });
+  const save = async () => {
+    try {
+      const { columns, rows } = await host.server("/admin/compare/rows");
+      // A cell a spreadsheet would run as a formula (a phone names its own model) stays text.
+      const cell = (v) => {
+        const text = v === null || v === undefined ? "" : String(v);
+        const safe = /^[=+\-@]/.test(text) && typeof v === "string" ? `'${text}` : text;
+        return /[",\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+      };
+      const csv = [columns, ...rows].map((r) => r.map(cell).join(",")).join("\n") + "\n";
+      await host.saveFile(new Blob([csv], { type: "text/csv" }), "turbo-and-small-model.csv");
+    } catch (err) {
+      host.toast(serverError(err.data, "adminActionError"));
+    }
+  };
+  return el("div", { class: "stack" }, [
+    setting,
+    el("section", { class: "card stack tr-usage" }, [
+      el("p", { class: "muted", text: tr("compareSince", { day: shortDay(c.since) }) }),
+      el("div", { class: "tr-figures" }, [
+        [tr("compareCount"), count(t.count), tr("compareMinutes", { minutes: (t.audioSeconds / 60).toFixed(1) })],
+        [tr("compareMedian"), share(t.median), tr("compareMeanLine", { mean: share(t.mean), p90: share(t.p90) })],
+        [tr("compareFar", { percent: share(c.far) }), count(t.far), percent(t.far, t.count)],
+        [tr("compareTurboPace"), pace(t.pace), tr("compareOtherLine", { pace: pace(t.otherPace) })],
+      ].map(([name, value, line]) => el("div", { class: "tr-figure" }, [
+        el("span", { class: "muted", text: name }),
+        el("b", { text: value }),
+        el("span", { class: "muted", text: line }),
+      ]))),
+      el("h4", { text: tr("compareSpread") }),
+      el("div", { class: "stack tr-usage-card" }, spread.map((n, i) => el("div", { class: "tr-kind" }, [
+        el("div", { class: "row spread" }, [el("span", { text: spreadName(i) }), el("span", { class: "muted", text: percent(n, t.count) })]),
+        el("div", { class: "tr-bar-row" }, [
+          el("div", { class: "tr-bar-track" }, [el("div", { class: "tr-bar s1", style: `width:${Math.max((100 * n) / most, n ? 1 : 0)}%` })]),
+          el("span", { class: "num", text: count(n) }),
+        ]),
+      ]))),
+      asTable([tr("compareSpread"), tr("compareCount")], spread.map((n, i) => [spreadName(i), count(n)])),
+      lineChart(tr("compareDaily"), days, [{ key: "count", name: tr("compareCount") }]),
+      el("h4", { text: tr("compareByLength") }),
+      table(head(tr("compareLength")), c.lengths.map((g, i) => row(lengthName(g, i), g))),
+      el("h4", { text: tr("compareByDevice") }),
+      table(head(tr("compareDevice")), c.devices.map((g) => row(g.key, g))),
+      el("h4", { text: tr("compareByRun") }),
+      table(head(tr("compareRun")), c.runs.map((g) => row(g.key, g))),
+      el("h4", { text: tr("compareByDay") }),
+      asTable(head(tr("usageDate")), c.days.slice().reverse().map((g) => row(shortDay(g.key), g))),
+      el("h4", { text: tr("compareRecent") }),
+      table(
+        [tr("compareWhen"), tr("compareDevice"), tr("compareLength"), tr("compareWords"), tr("compareDifference")],
+        c.recent.map((r) => [when(r.at), r.device, tr("compareSecondsShort", { seconds: r.audio_seconds.toFixed(1) }), `\u2066${r.words} / ${r.other_words}\u2069`, share(r.wer)]),
+      ),
+      el("div", { class: "row end" }, [el("button", { class: "btn small", type: "button", text: tr("compareCsv"), onclick: save })]),
+    ]),
   ]);
 }
 

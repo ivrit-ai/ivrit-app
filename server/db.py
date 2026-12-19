@@ -691,3 +691,38 @@ class Database:
             before_day,
         )
         await self.execute("DELETE FROM usage_events WHERE day < ?", before_day)
+
+    # ---- settings admins change (app_settings) ----
+
+    async def get_setting(self, name: str):
+        """The setting's row (value as JSON text, set_by, set_at), or None where it was never set."""
+        return await self.fetchrow("SELECT value, set_by, set_at FROM app_settings WHERE name = ?", name)
+
+    async def set_setting(self, name: str, value: str, set_by: str, set_at: int):
+        await self.execute(
+            "INSERT INTO app_settings (name, value, set_by, set_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET value = excluded.value, set_by = excluded.set_by, set_at = excluded.set_at",
+            name,
+            value,
+            set_by,
+            set_at,
+        )
+
+    # ---- short recordings transcribed twice on the phone (compare.py) ----
+
+    COMPARISON_COLUMNS = (
+        "at, day, platform, app_version, device, soc, model, processor, gpu, beams, other_model, "
+        "audio_seconds, seconds, other_seconds, words, other_words, edits, wer"
+    )
+
+    async def add_comparison(self, row: tuple):
+        """row: the values of COMPARISON_COLUMNS, in order."""
+        await self.execute(
+            f"INSERT INTO model_comparisons ({self.COMPARISON_COLUMNS}) VALUES ({', '.join(['?'] * len(row))})", *row
+        )
+
+    async def comparisons_since(self, since_day: str) -> list:
+        """Every comparison from that day on, oldest first."""
+        return await self.fetch(
+            f"SELECT {self.COMPARISON_COLUMNS} FROM model_comparisons WHERE day >= ? ORDER BY at", since_day
+        )
