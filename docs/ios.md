@@ -115,8 +115,9 @@ The build itself comes first, from `ios.yml` run with *testflight*.
 link, the newest processed build in it (sent to Beta App Review the first time),
 and the people in the `TESTFLIGHT_TESTERS` secret invited (comma-separated
 emails; a secret, as this repository and its Actions logs are public). TestFlight's
-Test Information (feedback email, review contact, the Google test account) is
-filled in by hand; run it again once the review has passed for the link.
+Test Information gets the listing's description and review notes where empty;
+the feedback email, review contact and Google test account are filled in by hand
+(the run names what is missing). Run it again once the review has passed for the link.
 
 ## Later
 

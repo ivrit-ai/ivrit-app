@@ -22,8 +22,9 @@
         the newest processed build of the version in it, sent to Beta App
         Review if it has not been; and the people in TESTFLIGHT_TESTERS
         (comma-separated emails, a secret, as the repository is public)
-        invited. Its test information (feedback email, review contact, the
-        Google test account) is App Store Connect's to fill in by hand.
+        invited. Its test information takes the listing's description and
+        review notes where empty; the feedback email, review contact and the
+        Google test account are App Store Connect's to fill in by hand.
 
 Needs ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID, and pyjwt and cryptography.
 """
@@ -332,6 +333,28 @@ def testflight() -> None:
             "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}})["data"]
         print(f"  group {TESTERS} made")
 
+    # Test Information: the listing's description where there is none (Beta App
+    # Review needs one); what is filled in by hand is named, never printed.
+    existing = {x["attributes"]["locale"]: x for x in call("GET", f"/apps/{app_id}/betaAppLocalizations")["data"]}
+    for locale, texts in LISTING["locales"].items():
+        found = existing.get(locale)
+        if not found:
+            soft(f"beta description {locale}", lambda: call("POST", "/betaAppLocalizations", {"data": {
+                "type": "betaAppLocalizations", "attributes": {"locale": locale, "description": texts["description"]},
+                "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}}))
+        elif not found["attributes"].get("description"):
+            soft(f"beta description {locale}", lambda: call("PATCH", f"/betaAppLocalizations/{found['id']}", {"data": {
+                "type": "betaAppLocalizations", "id": found["id"], "attributes": {"description": texts["description"]}}}))
+        if not found or not found["attributes"].get("feedbackEmail"):
+            print(f"  ! Test Information {locale}: no feedback email (by hand)")
+    detail = call("GET", f"/apps/{app_id}/betaAppReviewDetail")["data"]
+    missing = [k for k in ("contactFirstName", "contactLastName", "contactEmail", "contactPhone", "demoAccountName") if not detail["attributes"].get(k)]
+    if missing:
+        print(f"  ! Test Information, review: no {', '.join(missing)} (by hand)")
+    if not detail["attributes"].get("notes"):
+        soft("beta review notes", lambda: call("PATCH", f"/betaAppReviewDetails/{detail['id']}", {"data": {
+            "type": "betaAppReviewDetails", "id": detail["id"], "attributes": {"notes": LISTING["reviewNotes"]}}}))
+
     ready = [b for b in builds(app_id, VERSION) if b["attributes"]["processingState"] == "VALID" and not b["attributes"].get("expired")]
     if ready:
         build = ready[0]
@@ -349,9 +372,14 @@ def testflight() -> None:
 
     # The emails are never printed: the log is public.
     emails = [e.strip() for e in os.environ.get("TESTFLIGHT_TESTERS", "").split(",") if e.strip()]
+    have = {(t["attributes"].get("email") or "").lower() for t in call("GET", f"/betaGroups/{group['id']}/betaTesters?limit=200")["data"]}
     for n, email in enumerate(emails, 1):
+        if email.lower() in have:
+            continue
         try:
-            found = call("GET", f"/betaTesters?filter[email]={urllib.parse.quote(email)}&filter[apps]={app_id}")["data"]
+            # Anywhere in the team: a tester of no build of this app yet is not
+            # found by the app, and making them again is refused (409).
+            found = call("GET", f"/betaTesters?filter[email]={urllib.parse.quote(email)}")["data"]
             if found:
                 call("POST", f"/betaGroups/{group['id']}/relationships/betaTesters", {"data": [{"type": "betaTesters", "id": found[0]["id"]}]})
             else:
@@ -361,7 +389,8 @@ def testflight() -> None:
             # Only the status: Apple's words may hold the email.
             problems.append(f"tester {n}: refused, {str(e).split(': ', 1)[1].split()[0]}")
             print(f"  ! tester {n}: refused")
-    print(f"  {len(emails)} tester(s) in {TESTERS}")
+    in_group = call("GET", f"/betaGroups/{group['id']}/betaTesters?limit=200")["data"]
+    print(f"  {len(emails)} tester(s) asked for, {len(in_group)} in {TESTERS}")
 
     # Apple may hold the link back until a build has passed Beta App Review: then
     # again, after it has.
@@ -370,7 +399,6 @@ def testflight() -> None:
             "type": "betaGroups", "id": group["id"], "attributes": {"publicLinkEnabled": True}}})["data"]) or group
     print(f"  public link: {group['attributes'].get('publicLink') or 'not yet (after Beta App Review)'}")
 
-    print("\nBy hand in App Store Connect (TestFlight, Test Information): the feedback email, the review contact, and the Google test account.")
     if problems:
         sys.exit("\n".join(["Not done:"] + problems))
 
