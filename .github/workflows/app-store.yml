@@ -1,15 +1,15 @@
 # The App Store release (scripts/app-store.py), with the App Store Connect key in
 # this repository's secrets: "status" reads, "prepare" fills the version in,
-# "submit" sends it to App Review.
+# "submit" sends it to App Review, "testflight" opens the beta outside the team.
 name: App Store
 
 on:
   workflow_dispatch:
     inputs:
       command:
-        description: "status, prepare or submit"
+        description: "status, prepare, submit or testflight"
         type: choice
-        options: [status, prepare, submit]
+        options: [status, prepare, submit, testflight]
         default: status
 
 jobs:
@@ -27,6 +27,7 @@ jobs:
           ASC_KEY: ${{ secrets.ASC_KEY }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TESTFLIGHT_TESTERS: ${{ secrets.TESTFLIGHT_TESTERS }}
         run: |
           export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
           printf '%s\n' "$ASC_KEY" > "$ASC_KEY_PATH"

@@ -17,6 +17,14 @@
     app-store.py submit
         Sends that version to App Review.
 
+    app-store.py testflight
+        TestFlight outside the team: the "Testers" group, with a public link;
+        the newest processed build of the version in it, sent to Beta App
+        Review if it has not been; and the people in TESTFLIGHT_TESTERS
+        (comma-separated emails, a secret, as the repository is public)
+        invited. Its test information (feedback email, review contact, the
+        Google test account) is App Store Connect's to fill in by hand.
+
 Needs ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID, and pyjwt and cryptography.
 """
 
@@ -27,6 +35,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -36,6 +45,7 @@ API = "https://api.appstoreconnect.apple.com/v1"
 ROOT = Path(__file__).resolve().parent.parent
 LISTING = json.loads((ROOT / "store/app-store.json").read_text())
 VERSION = json.loads((ROOT / "shared/app.json").read_text())["version"]
+TESTERS = "Testers"
 EDITABLE = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY"}
 problems: list[str] = []
 
@@ -312,6 +322,59 @@ def prepare() -> None:
         sys.exit("\n".join(["Not done:"] + problems))
 
 
+def testflight() -> None:
+    app_id = app()["id"]
+    groups = call("GET", f"/apps/{app_id}/betaGroups?limit=50")["data"]
+    group = next((g for g in groups if g["attributes"]["name"] == TESTERS and not g["attributes"].get("isInternalGroup")), None)
+    if not group:
+        group = call("POST", "/betaGroups", {"data": {
+            "type": "betaGroups", "attributes": {"name": TESTERS},
+            "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}})["data"]
+        print(f"  group {TESTERS} made")
+
+    ready = [b for b in builds(app_id, VERSION) if b["attributes"]["processingState"] == "VALID" and not b["attributes"].get("expired")]
+    if ready:
+        build = ready[0]
+        print(f"  build {build['attributes']['version']}")
+        soft("build into the group", lambda: call("POST", f"/betaGroups/{group['id']}/relationships/builds", {"data": [{"type": "builds", "id": build["id"]}]}))
+        review = call("GET", f"/betaAppReviewSubmissions?filter[build]={build['id']}")["data"]
+        if review:
+            print(f"  Beta App Review: {review[0]['attributes']['betaReviewState']}")
+        elif soft("Beta App Review", lambda: call("POST", "/betaAppReviewSubmissions", {"data": {
+                "type": "betaAppReviewSubmissions", "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})):
+            print("  sent to Beta App Review")
+    else:
+        problems.append(f"no processed build of version {VERSION} yet")
+        print(f"  ! no processed build of version {VERSION} yet")
+
+    # The emails are never printed: the log is public.
+    emails = [e.strip() for e in os.environ.get("TESTFLIGHT_TESTERS", "").split(",") if e.strip()]
+    for n, email in enumerate(emails, 1):
+        try:
+            found = call("GET", f"/betaTesters?filter[email]={urllib.parse.quote(email)}&filter[apps]={app_id}")["data"]
+            if found:
+                call("POST", f"/betaGroups/{group['id']}/relationships/betaTesters", {"data": [{"type": "betaTesters", "id": found[0]["id"]}]})
+            else:
+                call("POST", "/betaTesters", {"data": {"type": "betaTesters", "attributes": {"email": email},
+                     "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": group["id"]}]}}}})
+        except Refused as e:
+            # Only the status: Apple's words may hold the email.
+            problems.append(f"tester {n}: refused, {str(e).split(': ', 1)[1].split()[0]}")
+            print(f"  ! tester {n}: refused")
+    print(f"  {len(emails)} tester(s) in {TESTERS}")
+
+    # Apple may hold the link back until a build has passed Beta App Review: then
+    # again, after it has.
+    if not group["attributes"].get("publicLinkEnabled"):
+        group = soft("public link", lambda: call("PATCH", f"/betaGroups/{group['id']}", {"data": {
+            "type": "betaGroups", "id": group["id"], "attributes": {"publicLinkEnabled": True}}})["data"]) or group
+    print(f"  public link: {group['attributes'].get('publicLink') or 'not yet (after Beta App Review)'}")
+
+    print("\nBy hand in App Store Connect (TestFlight, Test Information): the feedback email, the review contact, and the Google test account.")
+    if problems:
+        sys.exit("\n".join(["Not done:"] + problems))
+
+
 def submit() -> None:
     app_id = app()["id"]
     version = next((v for v in versions(app_id) if v["attributes"]["versionString"] == VERSION), None)
@@ -329,7 +392,7 @@ def submit() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"status": status, "prepare": prepare, "submit": submit}
+    commands = {"status": status, "prepare": prepare, "submit": submit, "testflight": testflight}
     if sys.argv[1:2] and sys.argv[1] in commands:
         try:
             commands[sys.argv[1]]()

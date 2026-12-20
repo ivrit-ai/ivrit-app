@@ -111,6 +111,13 @@ screenshots in `store/iphone/`, the newest processed build, the review notes);
 `submit`. App Privacy and the review contact and sign-in are filled in by hand.
 The build itself comes first, from `ios.yml` run with *testflight*.
 
+`testflight` opens the beta outside the team: the "Testers" group with a public
+link, the newest processed build in it (sent to Beta App Review the first time),
+and the people in the `TESTFLIGHT_TESTERS` secret invited (comma-separated
+emails; a secret, as this repository and its Actions logs are public). TestFlight's
+Test Information (feedback email, review contact, the Google test account) is
+filled in by hand; run it again once the review has passed for the link.
+
 ## Later
 
 On-device transcription natively (sherpa-onnx, as on Android), or ivrit.ai's
