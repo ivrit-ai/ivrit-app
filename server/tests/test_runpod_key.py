@@ -8,7 +8,8 @@ refused for want of its Serverless endpoints section), queueing no job and never
 logging or returning the key; the balance and limits from RunPod's REST v2 (no GraphQL):
 the balance shown, a key that cannot read it refused on saving, an organization's
 accepted, the endpoint's max workers from the account's cap (2 when it cannot be read,
-the cap of 5 when there is none); a job the key is refused for fails as errorRunpodKeyRefused, not the general
+the cap of 5 when there is none); the endpoint made for a key, or refused for the
+permission RunPod names (errorRunpodKeyScope), not as busy workers; a job the key is refused for fails as errorRunpodKeyRefused, not the general
 failure; the inbox message says why and opens Settings' RunPod section; the refusal is
 kept by the key's hash, shown with the key's status, gone when a job on the key
 succeeds, when the key is removed, and with the account.
@@ -58,6 +59,11 @@ KEYS = {
     "rpa_default0000000000000": {"grants": set(), "gateway": 403},
     "rpa_devonly0000000000000": {"gateway": 403},
     "rpa_notemplates000000000": {"grants": {"billing", "account", "serverless"}},
+    # Reads endpoints, cannot make one (its Developer API section: Serverless Read only).
+    "rpa_nowrite0000000000000": {"endpoints": [], "serverless_write": False},
+    # ...and with the endpoint an earlier key made, current, paused by RunPod for want of use.
+    "rpa_pausednowrite0000000": {"serverless_write": False, "endpoints": [
+        {**ENDPOINT, "workers": {"max": 0}, "gpu": {"pools": ["ADA_24", "AMPERE_24", "AMPERE_48", "AMPERE_16"]}, "flashboot": "FLASHBOOT"}]},
 }
 # The REST v2 permission each fake path needs, as RunPod's 403 names it.
 SCOPES = {"billing/balance": "billing:read", "account/limits": "account:read", "serverless": "serverless:read",
@@ -107,6 +113,13 @@ class FakeRunPodApi(RunPodHandler):
 
     def do_POST(self):
         parts = self.path.strip("/").split("/")
+        if parts[0] == "rest" and parts[2:] == ["serverless"]:
+            account = self._account()
+            if account is None:
+                return self._send({"error": "invalid api key"}, 401)
+            if account.get("serverless_write") is False:
+                return self._send({"status": 403, "title": "Forbidden", "detail": "this token does not grant serverless:write"}, 403)
+            return self._send({"id": "ep-new", "status": "READY"})
         if len(parts) == 3 and parts[2] == "run":
             account = self._account()
             if account is None:
@@ -119,6 +132,15 @@ class FakeRunPodApi(RunPodHandler):
                 probes.append(self.headers.get("Authorization", ""))
                 return self._send({"error": "Unparseable JSON"}, 400)
         return super().do_POST()
+
+    def do_PATCH(self):
+        # Setting an endpoint's max workers: REST v2's PATCH /serverless/<id>.
+        account = self._account()
+        if account is None:
+            return self._send({"error": "invalid api key"}, 401)
+        if account.get("serverless_write") is False:
+            return self._send({"status": 403, "title": "Forbidden", "detail": "this token does not grant serverless:write"}, 403)
+        return self._send({})
 
 
 inbox = []  # what the app's server sent the fake Communicator
@@ -178,6 +200,30 @@ keys = ["rpa_good0000000000000000", "rpa_tight000000000000000", "rpa_nocap000000
 
 async def main():
     return {key: await app.compute_endpoint_workers_max(key, 3) for key in keys}
+
+
+print(json.dumps(asyncio.run(main())))
+"""
+
+
+# The endpoint check before saving a key or an upload, which tests/hub_harness.py takes as
+# passing: a key without a permission it needs is refused naming it, never as busy workers.
+ENDPOINT_CHECK = """
+import asyncio, json, sys
+url = sys.argv[1]
+sys.argv = [sys.argv[0]]  # app.py parses its own arguments at import
+import app
+app.RUNPOD_V2_URL = url
+keys = ["rpa_noendpoint0000000000", "rpa_nowrite0000000000000", "rpa_notemplates000000000", "rpa_pausednowrite0000000"]
+
+
+async def main():
+    found = {}
+    for key in keys:
+        result = await app.check_runpod_endpoint(key)
+        refused = app.runpod_missing_scope_response(result["missing"]) if result.get("missing") else None
+        found[key] = {**result, "response": json.loads(refused.body) if refused else None}
+    return found
 
 
 print(json.dumps(asyncio.run(main())))
@@ -364,6 +410,31 @@ def main():
               computed.get("rpa_good0000000000000000") == 5 and computed.get("rpa_tight000000000000000") == 4, computed)
         check("...5 when the account has no cap, 2 when the limits cannot be read (an organization)",
               computed.get("rpa_nocap000000000000000") == 5 and computed.get("rpa_organization00000000") == 2, computed)
+
+        endpoints = subprocess.run(
+            [sys.executable, "-c", ENDPOINT_CHECK, f"http://127.0.0.1:{rp_port}/rest/v2"],
+            cwd=SERVER, env=env, capture_output=True, text=True, timeout=120,
+        )
+        try:
+            prepared = json.loads(endpoints.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            prepared = {"error": endpoints.stderr[-800:]}
+        made = prepared.get("rpa_noendpoint0000000000", {})
+        check("a key with no endpoint gets one made",
+              made.get("success") is True and made.get("action") == "created" and made.get("endpoint_id") == "ep-new", made)
+        nowrite = prepared.get("rpa_nowrite0000000000000", {})
+        check("...one that cannot make it is refused for the permission RunPod names, not as busy workers",
+              nowrite.get("success") is False and nowrite.get("missing") == {"scope": "serverless", "access": "write"}
+              and (nowrite.get("response") or {}).get("i18n_key") == "errorRunpodKeyScope"
+              and nowrite["response"].get("i18n_vars") == {"permission": "Serverless (Write)"}
+              and nowrite["response"].get("scope") == "serverless" and nowrite["response"].get("access") == "write", nowrite)
+        notemplates = prepared.get("rpa_notemplates000000000", {})
+        check("...one that cannot read the worker template too",
+              notemplates.get("missing") == {"scope": "templates", "access": "read"}
+              and (notemplates.get("response") or {}).get("i18n_vars") == {"permission": "Templates (Read)"}, notemplates)
+        paused = prepared.get("rpa_pausednowrite0000000", {})
+        check("...one whose paused endpoint it may not wake up too",
+              paused.get("success") is False and paused.get("missing") == {"scope": "serverless", "access": "write"}, paused)
 
         # --- a job the key is refused for
         readonly = "rpa_readonly000000000000"

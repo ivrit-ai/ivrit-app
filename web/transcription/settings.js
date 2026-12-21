@@ -132,8 +132,12 @@ export async function render(box, host, onChange) {
     } catch (err) {
       host.toast(serverError(err.data, "errorRunpodKeySaveFailed"));
       save.disabled = false;
-      // Refused by RunPod, or its endpoint not set up: the check says what is missing.
-      if (["errorRunpodKeyVerifyFailed", "errorEndpointCheckFailed"].includes(err.data?.i18n_key)) checkKey(host, key, checked);
+      // Refused for a permission the endpoint's setting up needs, which the check (reads
+      // only) cannot see: its box drawn. Refused otherwise: the check says what is missing.
+      if (err.data?.i18n_key === "errorRunpodKeyScope") {
+        checked.replaceChildren(el("p", { class: "notice" }, runpodText(el, tr("runpodCheck_editKey"))),
+          permRow(el, permFix({ reason: "scope", scope: err.data.scope, access: err.data.access })));
+      } else if (["errorRunpodKeyVerifyFailed", "errorEndpointCheckFailed"].includes(err.data?.i18n_key)) checkKey(host, key, checked);
     }
   });
   box.replaceChildren(form);

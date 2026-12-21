@@ -603,6 +603,12 @@ input is for entering a new key and always opens empty.
   and a key with the first alone fails every job with 403 (`errorRunpodKeyRefused`). Settings
   shows the steps to make a key with both (open while none is saved), and checks a key right
   after it is saved, or when saving it fails.
+- **Missing permission.** The check reads only, so it cannot see a key that may read endpoints
+  but not make one (Serverless Write). The endpoint check behind saving a key and each upload
+  (`check_runpod_endpoint()`) can: a REST v2 403 naming a permission while reading the template,
+  making the endpoint or waking a paused one answers 400 `errorRunpodKeyScope`, the permission in `i18n_vars`
+  and as `scope`/`access`, and Settings draws its box instead of running the check. Its other
+  failures stay `errorEndpointCheckFailed` (ours or RunPod's: try again later).
 - **Legacy cookie migration.** Keys used to live in a `runpod_token` cookie.
   `migrateRunpodCookie()` runs once per page load: no cookie → nothing; server already has a
   key → delete the cookie; otherwise `POST /runpod_key` with it. 2xx → delete the cookie;
