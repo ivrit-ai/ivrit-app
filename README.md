@@ -42,9 +42,10 @@ vendored in `web/client/`, pinned to a commit recorded in
     scripts/sync-client.sh ../notifier
 
 **Transcribing** is the app's own (the Transcribe tab, served by `server/`),
-with the files in each user's Google Drive, the same folder transcribe.ivrit.ai
-uses, so both see the same files while transcribe.ivrit.ai still runs. Jobs are
-scheduled by Eliezer's hub (credits), which also runs Eliezer's voice messages.
+with the files in each user's Google Drive, in the folder transcribe.ivrit.ai
+used, so its users find their files here (the old site now redirects to
+app.ivrit.ai). Jobs are scheduled by Eliezer's hub (credits), which also runs
+Eliezer's voice messages.
 Audio shared into the app: a short clip goes to Eliezer (its inbox message), a
 longer recording is transcribed into My files (in the Android app, uploaded in
 the background). Of a shared video only the sound is kept, as soon as it arrives
