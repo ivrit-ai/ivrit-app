@@ -61,7 +61,8 @@ function drawStart() {
   result = null;
   root.replaceChildren(
     el("div", { class: "tr-live tr-live-idle" }, [
-      el("h2", { class: "title", text: tr("liveTitle") }),
+      // The account circle at the end of the title's row, where the host has one.
+      el("div", { class: "tr-head" }, [el("div", { class: "grow" }, [el("h2", { class: "title", text: tr("liveTitle") })]), host.accountButton?.()]),
       el("p", { class: "lede", text: tr("liveHint") }),
       el("div", { class: "row" }, [
         el("button", { id: "tr-live-start", class: "btn primary", type: "button", onclick: () => begin() }, [

@@ -281,7 +281,8 @@ function renderShell() {
       ]),
       el("span", { id: "tr-shared-buttons", class: "row" }),
       el("button", { class: "icon-btn", type: "button", "aria-label": tr("searchFiles"), title: tr("searchFiles"), onclick: () => host.openSearch() }, [icon("search")]),
-      el("button", { class: "icon-btn", type: "button", "aria-label": tr("settings"), title: tr("settings"), onclick: () => host.openSettings() }, [icon("settings")]),
+      // The account circle leads to Settings too; a host without one gets Settings' icon.
+      host.accountButton?.() ?? el("button", { class: "icon-btn", type: "button", "aria-label": tr("settings"), title: tr("settings"), onclick: () => host.openSettings() }, [icon("settings")]),
     ]),
     el("div", { class: "row tr-actions" }, [
       el("button", { class: "btn primary", type: "button", onclick: () => input.click() }, [icon("plus"), el("span", { text: tr("uploadFile") })]),

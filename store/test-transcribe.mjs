@@ -51,6 +51,12 @@ const check = (name, ok, detail = "") => {
   results.push(ok);
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok || !detail ? "" : `  [${detail}]`}`);
 };
+// Settings is in the account menu: the circle (the bar's on a wide screen, the
+// screen's own on a phone), then its first row.
+const openSettings = async (p) => {
+  await p.locator(".account-btn:visible").first().click();
+  await p.locator("#account-menu[open] .account-row").first().click();
+};
 
 // A fake microphone, allowed without asking, for recording.
 const browser = await chromium.launch({ executablePath: CHROME, args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${MIC}`] });
@@ -304,8 +310,29 @@ try {
   check("...and in Yiddish", (await page.locator("#tr-list .title").textContent()) === "טראַנסקריבירן");
   await page.click("#lang-switch button[data-locale='he']");
 
+  // --- The account: a circle at the end of the bar, its menu the account, Settings and signing out
+  await page.click("#account-bar");
+  const menu = await page.evaluate(() => ({
+    open: document.querySelector("#account-menu").open,
+    expanded: document.querySelector("#account-bar").getAttribute("aria-expanded"),
+    title: document.querySelector("#account-menu-title")?.textContent,
+    rows: document.querySelectorAll("#account-menu .account-row").length,
+    tabs: [...document.querySelectorAll("#tabs button")].map((b) => b.dataset.view).join(),
+  }));
+  check("the account circle opens a menu with the account, Settings and signing out; Settings is not a tab",
+    menu.open && menu.expanded === "true" && Boolean(menu.title) && menu.rows === 2 && menu.tabs === "transcribe,live,inbox", JSON.stringify(menu));
+  await shot("1b-account-menu");
+  await page.keyboard.press("Escape");
+  check("...Escape closes it", !(await page.evaluate(() => document.querySelector("#account-menu").open)));
+
   // --- Settings: transcribing's own, natively
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
+  check("Settings opens from the menu, its account panel first with signing out, Delete account alone at the bottom",
+    (await page.locator("#view-settings:not([hidden]) > .panel").first().getAttribute("id")) === "account"
+    && (await page.locator("#account #signout").count()) === 1 && (await page.locator("#view-settings .row.center #delete-account").count()) === 1);
+  await page.click("#settings-back");
+  check("...and Back returns to the screen it was opened from", await page.locator("#view-transcribe").isVisible());
+  await openSettings(page);
   await page.waitForSelector("#transcribe-settings-box form", { timeout: 10000 }).catch(() => null);
   check("Settings holds transcribing's settings (the user's own RunPod key)", (await page.locator("#transcribe-settings-box input[type=password]").count()) === 1);
   check("...and where to transcribe: the servers by default, or this device", (await page.locator("#transcribe-settings-box .tr-where button").count()) === 2
@@ -342,7 +369,7 @@ try {
   await shot("2b-sheet-here");
   await page.click("#sheet-close");
   await page.evaluate(() => localStorage.setItem("tr_where", "server"));
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
   await page.waitForSelector("#transcribe-settings-box form", { timeout: 10000 }).catch(() => null);
   await shot("2c-settings-where");
   const webApp = await page.evaluate(() => ({
@@ -408,7 +435,7 @@ try {
   await page.click(".search-top .icon-btn");
 
   // --- transcribing on this device only (the model from Hugging Face, the first time)
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
   const onlyHere = page.locator("#transcribe-settings-box label.tr-check:has-text('תמלול במכשיר בלבד') input");
   await onlyHere.waitFor({ timeout: 10000 }).catch(() => null);
   await onlyHere.check().catch(() => null);
@@ -451,7 +478,7 @@ try {
       && madeLocal.includes("בדפדפן") && madeLocal.includes("onnxruntime-web"), madeLocal);
     await page.click("#sheet-close");
   }
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
   await onlyHere.waitFor({ timeout: 10000 }).catch(() => null);
   await onlyHere.uncheck().catch(() => null);
   await page.waitForTimeout(1000);
@@ -499,7 +526,7 @@ try {
   const paper = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const themed = () => page.evaluate(() => document.documentElement.dataset.theme);
   const systemDark = [await themed(), await paper()];
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
   await page.click("#theme-setting button[data-theme-choice='light']");
   const chosenLight = [await themed(), await paper()];
   await page.reload();
@@ -509,7 +536,7 @@ try {
     systemDark[0] === "dark" && systemDark[1] === "rgb(17, 17, 16)" && chosenLight[0] === "light" && chosenLight[1] === "rgb(247, 246, 243)" && keptLight === "light",
     JSON.stringify({ systemDark, chosenLight, keptLight }));
   await shot("8e-theme-light-chosen");
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
   await page.click("#theme-setting button[data-theme-choice='dark']");
   await page.emulateMedia({ colorScheme: "light" });
   const chosenDark = await themed();
@@ -611,7 +638,7 @@ try {
   await guestPage.waitForSelector("#landing:not([hidden]) #landing-live", { timeout: 15000 }).catch(() => null);
   check("signed out, the landing first, offering live and files on the device without signing in",
     (await guestPage.locator("#landing:not([hidden]) #landing-files").count()) === 1 && (await guestPage.locator("#tabs button.active").count()) === 0);
-  await guestPage.click("#tabs button[data-view='settings']");
+  await openSettings(guestPage);
   await guestPage.waitForTimeout(300);
   const guestSettings = {
     theme: await guestPage.locator("#theme-setting:visible").count(),
@@ -789,13 +816,24 @@ try {
     tabs: [...document.querySelectorAll("#tabs button")].map((b) => b.dataset.view),
     banner: document.querySelectorAll("#notify-banner, #preprompt").length,
   }));
-  check("in the app, Sources is not a tab (it is reached from Messages), and no notifications banner asks",
-    !bar.tabs.includes("sources") && bar.tabs.join() === "transcribe,live,inbox,settings" && bar.banner === 0 && (await fake(() => window.__fake.asked)) === 0, JSON.stringify(bar));
+  check("in the app, Sources is not a tab (it is reached from Messages), nor Settings (the account circle's), and no notifications banner asks",
+    !bar.tabs.includes("sources") && bar.tabs.join() === "transcribe,live,inbox" && bar.banner === 0 && (await fake(() => window.__fake.asked)) === 0, JSON.stringify(bar));
+  const chrome = await app.evaluate(() => ({
+    bar: document.querySelector(".bar").getBoundingClientRect().height,
+    barCircle: Boolean(document.querySelector("#account-bar").offsetParent),
+    rowCircle: Boolean(document.querySelector("#tr-list .tr-head .account-btn")?.offsetParent),
+    wide: document.documentElement.scrollWidth > innerWidth,
+  }));
+  check("on a phone the bar folds away, the account circle is in Transcribe's own row, and nothing is wider than the screen",
+    chrome.bar === 0 && !chrome.barCircle && chrome.rowCircle && !chrome.wide, JSON.stringify(chrome));
+  await app.click("#tr-list .tr-head .account-btn");
+  await app.screenshot({ path: path.join(OUT, "bt-9a-app-account-menu.png") });
+  await app.click("#account-scrim");
   check("the phone's status bar follows the theme (dark icons on the light one)", (await fake(() => window.__fake.bars)) === "LIGHT");
 
   await pressBack();
   check("back on the main screen sends the app to the background, as any app's first screen", (await fake(() => window.__fake.minimized)) === 1);
-  await app.click("#tabs button[data-view='settings']");
+  await openSettings(app);
   await pressBack();
   check("back elsewhere returns to the main screen", await app.locator("#view-transcribe").isVisible() && (await fake(() => window.__fake.minimized)) === 1);
 
@@ -837,10 +875,10 @@ try {
     && (await fake(() => localStorage.getItem("device_id"))) !== null, JSON.stringify([linking.status, linking.json, await fake(() => window.__fake.asked)]));
   if (await app.locator("#sheet[open]").count()) await pressBack();
   check("...and the card is gone", await app.locator("#view-inbox").isVisible() && (await app.locator("#link-card .link-card").count()) === 0);
-  await app.click("#tabs button[data-view='settings']");
+  await openSettings(app);
   const linkedRow = await app.waitForSelector("#whatsapp-panel:not([hidden]) .list-row", { timeout: 10000 }).catch(() => null);
-  check("Settings shows the WhatsApp number linked, first", Boolean(linkedRow) && (await linkedRow.textContent()).includes("WhatsApp +972…000")
-    && (await app.evaluate(() => document.querySelector("#view-settings > .panel:not([hidden])")?.id)) === "whatsapp-panel");
+  check("Settings shows the WhatsApp number linked, first after the account", Boolean(linkedRow) && (await linkedRow.textContent()).includes("WhatsApp +972…000")
+    && (await app.evaluate(() => [...document.querySelectorAll("#view-settings > .panel:not([hidden])")].slice(0, 2).map((p) => p.id).join())) === "account,whatsapp-panel");
   await app.click("#tabs button[data-view='inbox']");
 
   // --- an admins' broadcast (this phone has notifications now): a pop-up, once, the
@@ -899,7 +937,7 @@ try {
   await app.click("#broadcast button[value='ok']").catch(() => null);
 
   await app.evaluate(() => (window.__fake.status = { ...window.__fake.status, popup: false, importance: 3 }));
-  await app.click("#tabs button[data-view='settings']");
+  await openSettings(app);
   // As on coming back from the phone's settings, where it was changed.
   await app.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await app.waitForSelector("#permission-help .quiet-note", { timeout: 8000 }).catch(() => null);
@@ -1104,9 +1142,9 @@ try {
   // this server forgets it, Communicator deletes it and refuses the session from before
   // (another device's, say), and the app is left
   await page.goto(`${origin}/`);
-  await page.waitForSelector("#tabs button[data-view='settings']", { timeout: 20000 });
+  await page.waitForSelector("#account-bar:not([hidden])", { timeout: 20000 });
   await page.evaluate(() => delete ServiceWorkerRegistration.prototype.pushManager);
-  await page.click("#tabs button[data-view='settings']");
+  await openSettings(page);
   await page.click("#delete-account");
   await page.click("#confirm-ok");
   await page.waitForSelector("body.signed-out", { timeout: 20000 }).catch(() => null);

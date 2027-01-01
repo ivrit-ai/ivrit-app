@@ -75,6 +75,8 @@
         <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /></symbol>
         <symbol id="i-back" viewBox="0 0 24 24"><path d="M9.5 6.5L15 12l-5.5 5.5" /></symbol>
         <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="11.5" rx="2" /><path d="M9 19.5h6" /></symbol>
+        <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.6" /><path d="M5.2 19.5a6.8 6.8 0 0 1 13.6 0" /></symbol>
+        <symbol id="i-signout" viewBox="0 0 24 24"><path d="M10 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2H10" /><path d="M15 8l4 4-4 4M19 12H9.5" /></symbol>
       </defs>
     </svg>
 
@@ -96,14 +98,17 @@
           <button type="button" data-view="transcribe"><svg class="i"><use href="#i-wave" /></svg><span data-i18n="tabTranscribe">Transcribe</span></button>
           <button type="button" data-view="live" id="tab-live"><svg class="i"><use href="#i-mic" /></svg><span data-i18n="tabLive">Live</span><b id="live-dot" class="live-dot" hidden></b></button>
           <button type="button" data-view="inbox"><svg class="i"><use href="#i-inbox" /></svg><span data-i18n="tabInbox">Messages</span><b id="unread-badge" class="count" hidden></b></button>
-          <button type="button" data-view="settings"><svg class="i"><use href="#i-settings" /></svg><span data-i18n="tabSettings">Settings</span></button>
         </nav>
+        <!-- The account, with Settings and signing out (web/app.js, account menu). Here on
+             a wide screen; on a phone, in each main screen's own top row (.in-page). -->
+        <button id="account-bar" class="account-btn bar-account" type="button" aria-haspopup="dialog" aria-expanded="false" hidden></button>
       </div>
     </header>
 
     <main id="main">
       <!-- Signing in: what ivrit.ai is, the one way in, and what it agrees to. -->
       <section id="landing" class="landing" hidden>
+        <button class="account-btn in-page landing-account" type="button" aria-haspopup="dialog" aria-expanded="false"></button>
         <img class="landing-mark" src="/icons/mark.svg" alt="" width="56" height="56" />
         <h1 data-i18n="landingTitle"></h1>
         <p class="lede" data-i18n="landingLede"></p>
@@ -128,6 +133,7 @@
             <svg class="i"><use href="#i-search" /></svg>
             <input id="search" type="search" autocomplete="off" data-i18n-placeholder="search" />
           </label>
+          <button class="account-btn in-page" type="button" aria-haspopup="dialog" aria-expanded="false"></button>
           <button id="mark-all" class="btn quiet small" type="button" data-i18n="markAllRead"></button>
           <!-- Linking services is for messages, so it lives here, not in the tabs; WhatsApp
                (Eliezer) has its own card below and its section in Settings. -->
@@ -177,13 +183,21 @@
 
       <!-- Signed out, only what needs no account shows here (body.signed-out). -->
       <section id="view-settings" class="view" hidden>
+        <!-- Opened from the account menu, so no tab is lit: Back returns to where it was. -->
+        <div class="settings-top">
+          <button id="settings-back" class="btn quiet small" type="button" data-i18n="back"></button>
+          <button class="account-btn in-page" type="button" aria-haspopup="dialog" aria-expanded="false"></button>
+        </div>
+        <h2 class="title" data-i18n="tabSettings"></h2>
+
+        <!-- The account first, with signing out (web/app.js, renderAccount). -->
+        <div id="account" class="panel account-only"></div>
+
         <!-- WhatsApp (Eliezer) linked, or a way to link it (web/app.js, renderWhatsapp). -->
         <div id="whatsapp-panel" class="panel account-only" hidden>
           <h3 class="whatsapp-title"><img src="/icons/whatsapp-glyph-2026.svg" alt="" width="22" height="22" /><span data-i18n="whatsappTitle"></span></h3>
           <div id="whatsapp-box" class="stack"></div>
         </div>
-
-        <div id="account" class="panel account-only"></div>
 
         <div class="panel">
           <h3 data-i18n="languageTitle"></h3>
@@ -260,14 +274,17 @@
           <p><a href="/bench/" data-i18n="benchLink"></a></p>
         </details>
 
-        <div class="row end account-only">
-          <button id="signout" class="btn" type="button" data-i18n="signOut"></button>
+        <div class="row center account-only">
           <button id="delete-account" class="btn danger" type="button" data-i18n="deleteAccount"></button>
         </div>
       </section>
 
       <p class="footer-links"><a href="/privacy" data-i18n="privacy"></a> · <a href="/nerds/" data-i18n="nerds"></a></p>
     </main>
+
+    <!-- The account menu: opened by an account circle, under it (web/app.js). -->
+    <div id="account-scrim" class="account-scrim" hidden></div>
+    <dialog id="account-menu" class="account-menu" aria-labelledby="account-menu-title" tabindex="-1"></dialog>
 
     <dialog id="confirm" class="dialog">
       <p id="confirm-text"></p>
