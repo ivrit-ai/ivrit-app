@@ -113,6 +113,13 @@ const STRINGS = {
 
     accountTitle: "Account",
     signedInAs: (email) => `Signed in as ${email}`,
+    accountButton: (name) => `Account: ${name}`,
+    accountButtonSignedOut: "Account: not signed in",
+    accountHi: (first) => `Hi, ${first}!`,
+    accountViaGoogle: "Signed in with Google",
+    accountSignedOutTitle: "Not signed in",
+    accountSignedOutBody: "Sign in to transcribe into your Google Drive and get your messages.",
+    accountAnonymousShort: "This account lives only on this device.",
     anonymousTitle: "No account",
     anonymousBody:
       "Your inbox and links live only on this device. Sign in with Google to keep them safe and to use them on more than one device — everything you have now comes along.",
@@ -500,6 +507,13 @@ const STRINGS = {
 
     accountTitle: "חשבון",
     signedInAs: (email) => `מחוברים בתור ${email}`,
+    accountButton: (name) => `חשבון: ${name}`,
+    accountButtonSignedOut: "חשבון: לא מחוברים",
+    accountHi: (first) => `שלום, ${first}!`,
+    accountViaGoogle: "מחוברים עם Google",
+    accountSignedOutTitle: "לא מחוברים",
+    accountSignedOutBody: "התחברו כדי לתמלל ל-Google Drive שלכם ולקבל את ההודעות שלכם.",
+    accountAnonymousShort: "החשבון הזה קיים רק במכשיר הזה.",
     anonymousTitle: "ללא חשבון",
     anonymousBody:
       "התיבה והקישורים שלכם קיימים רק במכשיר הזה. התחברו עם Google כדי לשמור עליהם ולהשתמש בהם ביותר ממכשיר אחד — כל מה שיש לכם עכשיו יעבור איתכם.",
@@ -887,6 +901,13 @@ STRINGS.yi = {
 
   accountTitle: "קאָנטע",
   signedInAs: (email) => `אַרײַנגעלאָגירט ווי ${email}`,
+  accountButton: (name) => `קאָנטע: ${name}`,
+  accountButtonSignedOut: "קאָנטע: ניט אַרײַנגעלאָגירט",
+  accountHi: (first) => `שלום, ${first}!`,
+  accountViaGoogle: "אַרײַנגעלאָגירט מיט Google",
+  accountSignedOutTitle: "ניט אַרײַנגעלאָגירט",
+  accountSignedOutBody: "לאָגירט אַרײַן כּדי צו טראַנסקריבירן אין אײַער Google Drive און באַקומען אײַערע אָנזאָגן.",
+  accountAnonymousShort: "די קאָנטע געפֿינט זיך נאָר אויף דעם מכשיר.",
   anonymousTitle: "אָן אַ קאָנטע",
   anonymousBody:
     "אײַער קאַסטן און פֿאַרבינדונגען געפֿינען זיך נאָר אויף דעם מכשיר. לאָגירט אַרײַן מיט Google כּדי זיי צו באַוואָרענען און צו ניצן זיי אויף מער ווי איין מכשיר — אַלץ וואָס איר האָט איצט גייט מיט.",

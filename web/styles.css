@@ -135,7 +135,12 @@ a {
   text-decoration: none;
 }
 
+/* The mark at its size whatever the browser makes of the <img>'s own width and
+   height (a phone's WebView drew the bar's 30 px one several times larger). */
 .brand img {
+  flex: none;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
 }
 
@@ -303,6 +308,50 @@ a {
     -webkit-backdrop-filter: none;
     background: var(--paper);
   }
+
+  /* With the tabs at the bottom, the languages in Settings and the account in each
+     screen's own top row, the bar would hold only the mark: it folds away (its tabs
+     stay, fixed at the bottom), keeping only the status bar's room above the page.
+     Here rather than in theme.css: a Galaxy S25's app applied this block's rules
+     but not theme.css's same ones (web/app.js, reportUnfoldedBar). */
+  body.app {
+    --bar-h: env(safe-area-inset-top, 0px);
+  }
+
+  body.app .bar {
+    height: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  body.app .bar .brand,
+  body.app .bar .support,
+  .account-btn.bar-account {
+    display: none;
+  }
+
+  body.app main {
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  }
+
+  /* Messages: the search field and the account circle share the first line;
+     Mark all read and Sources go below. */
+  .toolbar .search {
+    flex-basis: calc(100% - 52px);
+  }
+}
+
+/* The account circle in a screen's own row is the phone's; a wide screen has it in the bar. */
+@media (min-width: 720px) {
+  .account-btn.in-page {
+    display: none;
+  }
+}
+
+/* A long word (a file name without spaces) breaks rather than widen the page; and
+   nothing scrolls the page sideways, which would carry the tab bar with it. */
+html {
+  overflow-x: clip;
 }
 
 /* ---------- layout ---------- */
@@ -352,6 +401,10 @@ main {
 
 .row.end {
   justify-content: flex-end;
+}
+
+.row.center {
+  justify-content: center;
 }
 
 .stack {
@@ -583,6 +636,203 @@ main {
   font-size: 24px;
 }
 
+/* ---------- the account: its circle and menu (web/app.js, account menu) ---------- */
+
+/* Round, as Google's is, unlike the sources' square avatars. */
+.avatar.face {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  font-size: 17px;
+  box-shadow: none;
+  transition: box-shadow 0.15s;
+}
+
+.avatar.face.big {
+  width: 64px;
+  height: 64px;
+  font-size: 30px;
+}
+
+.avatar.face.person {
+  color: var(--ink-2);
+  background: var(--paper-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.avatar.face.person .i {
+  width: 58%;
+  height: 58%;
+}
+
+.account-head .avatar.face.big {
+  width: 56px;
+  height: 56px;
+  font-size: 26px;
+}
+
+.account-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  cursor: pointer;
+}
+
+.account-btn:hover .avatar.face {
+  box-shadow: 0 0 0 3px var(--line-soft);
+}
+
+/* Open, or in Settings (where it leads): ringed. */
+.account-btn[aria-expanded="true"] .avatar.face,
+.account-btn.here .avatar.face {
+  box-shadow: 0 0 0 3px var(--line);
+}
+
+.account-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+}
+
+.account-menu {
+  position: fixed;
+  inset: auto;
+  top: var(--menu-top, 64px);
+  inset-inline-end: var(--menu-end, 16px);
+  z-index: 40;
+  width: 320px;
+  max-height: calc(100dvh - var(--menu-top, 64px) - 12px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 22px 8px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 22px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+
+.account-menu:focus {
+  outline: none;
+}
+
+.account-card-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 16px;
+  text-align: center;
+}
+
+.account-card-head h2 {
+  margin: 0;
+  font: 700 22px/1.25 var(--font-display);
+}
+
+.account-card-head p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.account-card-head p.small {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.account-card-head .btn.signin {
+  margin-top: 6px;
+  min-height: 48px;
+  font-size: 15px;
+}
+
+.account-menu hr {
+  height: 1px;
+  margin: 0 12px 6px;
+  border: 0;
+  background: var(--line-soft);
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.account-row:hover {
+  background: var(--paper-2);
+}
+
+.account-row .grow {
+  flex: 1;
+}
+
+.account-row .chev {
+  display: flex;
+  color: var(--muted);
+}
+
+/* Arrows point the way the page reads. */
+:dir(rtl) .account-row .chev .i,
+:dir(rtl) .i.flip {
+  transform: scaleX(-1);
+}
+
+/* Settings: Back, and on a phone the circle, above the heading. */
+.settings-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.settings-top + .title {
+  margin-top: 10px;
+}
+
+/* Signed out, on a phone: the circle in the sign-in screen's top corner. */
+.landing {
+  position: relative;
+}
+
+.landing-account {
+  position: absolute;
+  top: 0;
+  inset-inline-end: -4px;
+}
+
+@media (max-width: 719px) {
+  .account-menu {
+    inset-inline: 12px;
+    width: auto;
+  }
+
+  .account-scrim {
+    background: rgba(17, 17, 16, 0.18);
+  }
+}
+
 /* ---------- inbox ---------- */
 
 /* The buttons keep their words; on a narrow phone they go below the search
@@ -762,6 +1012,9 @@ main {
 .msg-title {
   margin: 4px 0 0;
   font: 600 16px/1.4 var(--font-text);
+  /* A file name without spaces ("Call_0521234567_261221.m4a") wraps inside its card
+     instead of widening the card, and the page, past the screen. */
+  overflow-wrap: anywhere;
 }
 
 .msg-body {

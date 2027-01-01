@@ -19,6 +19,11 @@
   margin-top: 24px;
 }
 
+/* The account circle (web/app.js) level with the title, as the icons are. */
+.tr-head .account-btn {
+  margin-top: 20px;
+}
+
 .tr-quota a {
   color: inherit;
 }

@@ -1358,26 +1358,170 @@ async function renderVersion() {
   $("version").textContent = parts.join(" · ");
 }
 
+// Settings' first panel: who is signed in, and signing out (also in the account menu).
 function renderAccount() {
   const me = state.me;
   const box = $("account");
+  const signOutButton = el("button", { id: "signout", class: "btn", type: "button", onclick: signOut }, [
+    signOutIcon(),
+    el("span", { text: t("signOut") }),
+  ]);
   if (me.kind === "anonymous") {
     box.className = "panel warn";
     box.replaceChildren(
       el("h3", { text: t("anonymousTitle") }),
       el("p", { class: "muted", text: t("anonymousBody") }),
-      signInLink(el("a", { class: "btn primary" }, el("span", { text: t("upgrade") })))
+      el("div", { class: "row" }, [signInLink(el("a", { class: "btn primary" }, el("span", { text: t("upgrade") }))), signOutButton])
     );
     return;
   }
   box.className = "panel";
   box.replaceChildren(
     el("div", { class: "account-head" }, [
-      avatar({ name: me.name || me.email }, true),
+      accountFace(true),
       el("div", {}, [el("h3", { text: me.name || t("accountTitle") }), el("p", { text: t("signedInAs", me.email) })]),
-    ])
+    ]),
+    el("div", { class: "row" }, [signOutButton])
   );
 }
+
+// ---------------------------------------------------------------- account menu
+
+// The account circle: the user's initial in their colour (as in Settings), or a
+// person's outline signed out and for an account without Google. The circle in
+// the bar on a wide screen, in each main screen's own top row on a phone (CSS
+// shows the one that fits); each opens the menu under itself.
+function accountFace(big = false) {
+  const me = state.me;
+  const cls = `avatar face${big ? " big" : ""}`;
+  // Offline at start, the account is known by its id alone: no name to show.
+  if (!me || me.kind === "anonymous" || !(me.name || me.email)) return el("span", { class: `${cls} person`, "aria-hidden": "true" }, icon("person"));
+  const name = me.name || me.email;
+  const letter = [...name.trim()][0]?.toUpperCase() ?? "?";
+  return el("span", { class: `${cls} mono`, style: `--hue:${hue(name)}`, "aria-hidden": "true", text: letter });
+}
+
+// Its arrow points out the way the page reads (CSS mirrors .flip in Hebrew).
+function signOutIcon() {
+  const svg = icon("signout");
+  svg.classList.add("flip");
+  return svg;
+}
+
+function accountLabel() {
+  const me = state.me;
+  if (!me) return t("accountButtonSignedOut");
+  return t("accountButton", me.kind === "anonymous" ? t("anonymousTitle") : me.name || me.email || t("accountTitle"));
+}
+
+function drawAccountButton(button) {
+  button.setAttribute("aria-label", accountLabel());
+  // In Settings, the circle is where the user came from: ringed.
+  button.classList.toggle("here", state.view === "settings");
+  button.replaceChildren(accountFace());
+}
+
+// A circle for a screen's own top row (Transcribe's and Live's, web/transcription/).
+function accountButton() {
+  const button = el("button", { class: "account-btn in-page", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" });
+  drawAccountButton(button);
+  return button;
+}
+
+function renderAccountButtons() {
+  for (const button of document.querySelectorAll(".account-btn")) drawAccountButton(button);
+}
+
+let accountOpener = null;
+
+function renderAccountMenu() {
+  const me = state.me;
+  const google = me && me.kind !== "anonymous";
+  const first = google ? (me.name || "").trim().split(/\s+/)[0] : "";
+  const title = google ? (first ? t("accountHi", first) : me.email || t("accountTitle")) : me ? t("anonymousTitle") : t("accountSignedOutTitle");
+  const lines = google
+    ? [first && me.email ? el("p", { dir: "ltr", text: me.email }) : null, el("p", { class: "small", text: t("accountViaGoogle") })]
+    : [el("p", { text: me ? t("accountAnonymousShort") : t("accountSignedOutBody") })];
+  const signIn = google
+    ? null
+    : signInLink(el("a", { class: "btn signin" }, [$("signin").querySelector("svg.g").cloneNode(true), el("span", { text: t(me ? "upgrade" : "continueGoogle") })]));
+  const row = (iconName, label, run, chevron) =>
+    el("button", { class: "account-row", type: "button", onclick: () => {
+      closeAccountMenu();
+      run();
+    } }, [iconName === "signout" ? signOutIcon() : icon(iconName), el("span", { class: "grow", text: label }), chevron ? el("span", { class: "chev" }, icon("chevron")) : null]);
+  // replaceChildren, unlike el(), writes a null out as the text "null".
+  const parts = [
+    el("div", { class: "account-card-head" }, [
+      accountFace(true),
+      el("div", {}, [el("h2", { id: "account-menu-title", text: title }), ...lines]),
+      signIn,
+    ]),
+    el("hr"),
+    row("settings", t("tabSettings"), () => showView("settings"), true),
+  ];
+  if (me) parts.push(row("signout", t("signOut"), () => signOut()));
+  $("account-menu").replaceChildren(...parts);
+}
+
+// Under the circle that opened it, its end edge lined up with the circle's; on a
+// phone it spans the screen (CSS).
+function placeAccountMenu() {
+  if (!accountOpener) return;
+  const rect = accountOpener.getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  const menu = $("account-menu");
+  menu.style.setProperty("--menu-top", `${Math.round(rect.bottom + 6)}px`);
+  menu.style.setProperty("--menu-end", `${Math.round(document.documentElement.dir === "rtl" ? rect.left : width - rect.right)}px`);
+}
+
+function openAccountMenu(opener) {
+  const menu = $("account-menu");
+  accountOpener = opener;
+  renderAccountMenu();
+  placeAccountMenu();
+  $("account-scrim").hidden = false;
+  opener.setAttribute("aria-expanded", "true");
+  menu.show();
+  menu.focus();
+}
+
+function closeAccountMenu() {
+  if ($("account-menu").open) $("account-menu").close();
+  accountMenuClosed();
+}
+
+// At once, not on the close event alone: that comes a moment after close(), when
+// the menu may already be open again under another circle. The event still
+// counts for closing it otherwise (Android's back, web/app.js goBack).
+function accountMenuClosed() {
+  if ($("account-menu").open) return;
+  $("account-scrim").hidden = true;
+  accountOpener?.setAttribute("aria-expanded", "false");
+  accountOpener = null;
+}
+
+$("account-menu").addEventListener("close", accountMenuClosed);
+
+// Escape closes it (a dialog shown without showModal does not by itself) and
+// gives the circle back its focus.
+$("account-menu").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const opener = accountOpener;
+  closeAccountMenu();
+  opener?.focus();
+});
+
+// Every circle, whether in the page or made by a screen's own code.
+document.addEventListener("click", (event) => {
+  const button = event.target.closest?.(".account-btn");
+  if (!button) return;
+  const same = $("account-menu").open && accountOpener === button;
+  closeAccountMenu();
+  if (!same) openAccountMenu(button);
+});
+$("account-scrim").addEventListener("click", closeAccountMenu);
+addEventListener("resize", placeAccountMenu);
 
 function renderLocaleSwitches() {
   for (const button of document.querySelectorAll("[data-locale]")) {
@@ -1394,6 +1538,8 @@ async function changeLocale(next) {
   await store.setMeta("locale", next).catch(() => {});
   configureShell();
   if (state.me) patch("/api/me", { locale: hebrewScript(next) ? "he" : next }).catch(() => {});
+  renderAccountButtons();
+  closeAccountMenu();
   rerender();
 }
 
@@ -2076,6 +2222,9 @@ const transcriptionHost = {
     if (state.view !== "transcribe") showView("transcribe");
   },
   openSearch: () => openSearch({ where: ["transcript"] }),
+  // The account circle for the screen's own top row (shown on a phone; a wide
+  // screen has it in the bar).
+  accountButton: () => accountButton(),
   // In the app: hand a file to the phone, which transcribes it in the background.
   transcribeOnPhone: (file, options, onHanded) => (canTranscribeOnPhone() ? transcribeOnPhone(file, options, onHanded) : null),
   canTranscribeOnPhone: () => canTranscribeOnPhone(),
@@ -2456,9 +2605,18 @@ const VIEWS = ["inbox", "transcribe", "live", "sources", "settings", "search"];
 // "welcome", the first screen then.
 const ACCOUNT_VIEWS = ["inbox", "sources", "search"];
 
+// Settings is opened from the account menu (or a screen's link to it), over the
+// screen it was opened from; Back returns there. Sources opened from Settings
+// returns to Settings, which keeps where it came from.
+let settingsFrom = null;
+const settingsBack = () => (settingsFrom && settingsFrom !== "settings" ? settingsFrom : state.me ? "transcribe" : "welcome");
+
 function showView(name) {
   if (!VIEWS.includes(name) && name !== "welcome") name = "inbox";
+  closeAccountMenu();
+  if (name === "settings" && state.view !== "settings" && state.view !== "sources") settingsFrom = state.view;
   state.view = name;
+  renderAccountButtons();
   const signIn = !state.me && (name === "welcome" || ACCOUNT_VIEWS.includes(name) || (name === "transcribe" && !device.supported()));
   // Sources is reached from Messages (or Settings), and counts as part of it.
   const tab = name === "sources" ? sourcesFrom : name;
@@ -2636,6 +2794,7 @@ $("search").addEventListener("input", (event) => {
 
 $("open-sources").addEventListener("click", openSources);
 $("sources-back").addEventListener("click", () => showView(sourcesFrom));
+$("settings-back").addEventListener("click", () => showView(settingsBack()));
 $("mark-all").addEventListener("click", () => read(state.messages.filter((m) => !m.read).map((m) => m.id)));
 
 $("enable").addEventListener("click", async () => {
@@ -2757,8 +2916,6 @@ async function signOut() {
   return leaveApp();
 }
 
-$("signout").addEventListener("click", signOut);
-
 $("delete-account").addEventListener("click", async () => {
   if (!(await ask(t("deleteConfirm"), { ok: t("deleteAccount"), danger: true }))) return;
   // This site's server first (quota, settings, its Drive access), while the
@@ -2869,6 +3026,7 @@ function goBack(canGoBack) {
   }
   if (state.view === "search") return showView(searchFrom);
   if (state.view === "sources") return showView(sourcesFrom);
+  if (state.view === "settings") return showView(settingsBack());
   // The first screen: signed in, Transcribe; signed out, the landing.
   if (state.view === "welcome") return shell.app.minimizeApp().catch(() => {});
   if (state.view !== "transcribe") return showView(state.me ? "transcribe" : "welcome");
@@ -3015,6 +3173,38 @@ function launchedOnce(url) {
   return true;
 }
 
+// On a phone the bar folds away (styles.css). A Galaxy S25's app once drew it
+// anyway, with the mark several times its size, though Chrome at the same width
+// folds it: if a narrow screen shows it again, what the page saw goes to the log
+// (once a session), to find out why.
+function reportUnfoldedBar() {
+  requestAnimationFrame(() => {
+    const bar = document.querySelector(".bar");
+    if (!matchMedia("(max-width: 719px)").matches || bar.getBoundingClientRect().height < 1) return;
+    if (sessionStorage.getItem("bar-reported")) return;
+    sessionStorage.setItem("bar-reported", "1");
+    const mark = document.querySelector(".brand img").getBoundingClientRect();
+    const sheets = [...document.styleSheets].map((sheet) => {
+      try {
+        return `${sheet.href}: ${sheet.cssRules.length} rules`;
+      } catch {
+        return `${sheet.href}: unreadable`;
+      }
+    });
+    const body = {
+      width: innerWidth,
+      clientWidth: document.documentElement.clientWidth,
+      dpr: devicePixelRatio,
+      bar: bar.getBoundingClientRect().height,
+      mark: [mark.width, mark.height],
+      body: document.body.className,
+      barStyle: getComputedStyle(bar).height,
+      sheets,
+    };
+    fetch("/lab/report?kind=layout-bar", { method: "POST", body: JSON.stringify(body) }).catch(() => {});
+  });
+}
+
 // Signed out: the tabs, with Live working (it needs no account) and the others
 // asking to sign in.
 async function showSignedOut() {
@@ -3022,6 +3212,8 @@ async function showSignedOut() {
   document.body.classList.add("app", "signed-out");
   document.body.dataset.started = "1";
   $("tabs").hidden = false;
+  $("account-bar").hidden = false;
+  reportUnfoldedBar();
   if (canKeepOnPhone()) {
     // No session for the phone to send anything with: My files stays on the phone.
     shell.ivrit.configure({ appToken: "", filesOnPhone: true }).catch(() => {});
@@ -3089,6 +3281,8 @@ async function start() {
   document.body.dataset.started = "1";
   $("landing").hidden = true;
   $("tabs").hidden = false;
+  $("account-bar").hidden = false;
+  reportUnfoldedBar();
 
   state.catalog = (await store.getMeta("catalog")) ?? state.catalog;
   await loadMessages();
