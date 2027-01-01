@@ -1450,7 +1450,8 @@ function renderAccountMenu() {
       closeAccountMenu();
       run();
     } }, [iconName === "signout" ? signOutIcon() : icon(iconName), el("span", { class: "grow", text: label }), chevron ? el("span", { class: "chev" }, icon("chevron")) : null]);
-  $("account-menu").replaceChildren(
+  // replaceChildren, unlike el(), writes a null out as the text "null".
+  const parts = [
     el("div", { class: "account-card-head" }, [
       accountFace(true),
       el("div", {}, [el("h2", { id: "account-menu-title", text: title }), ...lines]),
@@ -1458,8 +1459,9 @@ function renderAccountMenu() {
     ]),
     el("hr"),
     row("settings", t("tabSettings"), () => showView("settings"), true),
-    me ? row("signout", t("signOut"), () => signOut()) : null
-  );
+  ];
+  if (me) parts.push(row("signout", t("signOut"), () => signOut()));
+  $("account-menu").replaceChildren(...parts);
 }
 
 // Under the circle that opened it, its end edge lined up with the circle's; on a

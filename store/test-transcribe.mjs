@@ -638,6 +638,14 @@ try {
   await guestPage.waitForSelector("#landing:not([hidden]) #landing-live", { timeout: 15000 }).catch(() => null);
   check("signed out, the landing first, offering live and files on the device without signing in",
     (await guestPage.locator("#landing:not([hidden]) #landing-files").count()) === 1 && (await guestPage.locator("#tabs button.active").count()) === 0);
+  await guestPage.locator(".account-btn:visible").first().click();
+  const guestMenu = await guestPage.evaluate(() => ({
+    rows: document.querySelectorAll("#account-menu .account-row").length,
+    signIn: document.querySelectorAll("#account-menu .btn.signin").length,
+    stray: [...document.querySelector("#account-menu").childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim()).length,
+  }));
+  check("...its account circle offers signing in and Settings, nothing else", guestMenu.rows === 1 && guestMenu.signIn === 1 && guestMenu.stray === 0, JSON.stringify(guestMenu));
+  await guestPage.keyboard.press("Escape");
   await openSettings(guestPage);
   await guestPage.waitForTimeout(300);
   const guestSettings = {
