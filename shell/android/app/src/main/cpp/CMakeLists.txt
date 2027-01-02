@@ -93,6 +93,9 @@ add_library(ivritturbo SHARED turbo.c guard.cpp speakers.c)
 target_link_libraries(ivritturbo PRIVATE ivritnative whisper ggml log)
 target_compile_options(ivritturbo PRIVATE -O3)
 target_link_options(ivritturbo PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+# Loadable on phones with 16 KB memory pages: Play refuses a release whose libraries
+# are aligned to 4 KB only (NDK 27's default), as it did build 357 on 2027-01-02.
+target_link_options(ivritturbo PRIVATE -Wl,-z,max-page-size=16384)
 # Against Android 9's system libraries, as Vulkan above (Dawn's uses API 26's
 # AHardwareBuffer, for one): this library does not load on older phones anyway.
 target_link_options(ivritturbo PRIVATE -L${CMAKE_SYSROOT}/usr/lib/aarch64-linux-android/28)
