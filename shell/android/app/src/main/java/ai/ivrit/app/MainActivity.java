@@ -26,6 +26,11 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(IvritNativePlugin.class);
+        // The page's theme first (Capacitor sets it too, but only in super.onCreate):
+        // EdgeToEdge.enable makes the window, and made under the launch theme it
+        // kept that theme's title bar - "ivrit.ai" on the splash drawable, its ע
+        // cut off - above the page.
+        setTheme(R.style.AppTheme_NoActionBar);
         // Behind the system bars on every Android version, as Android 15 does by
         // default: the page keeps clear of them (env(safe-area-inset-*), which
         // Capacitor's SystemBars passes through).
