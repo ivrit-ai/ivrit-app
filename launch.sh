@@ -9,5 +9,9 @@ set -eu
 export TURBO_MODELS_DIR=/tmp/turbo-models
 nice -n 19 python3 scripts/turbo_model.py q8_0 q4_0 > /tmp/turbo-models.log 2>&1 &
 cd server
+# xhostd kills a public instance 5 s after the stop signal. uvicorn waits for open
+# requests before its shutdown (an upload's stream lasts until its file is
+# transcoded), so at most 2 s: the rest is for handing the running jobs back to the
+# hub (hand_back_credits in server/app.py).
 exec uvicorn app:app --host 0.0.0.0 --port "${XHOSTD_HTTP_PORT:-${PORT:-8080}}" \
-  --proxy-headers --forwarded-allow-ips='*'
+  --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 2

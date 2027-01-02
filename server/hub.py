@@ -8,7 +8,9 @@ free, in a fair order across everyone; this server then sends the file to RunPod
 (by a signed link to /download), or, when the credit is from the hub's own GPUs (the
 "edges" pool), hands it to the hub for an edge to fetch and transcribe the same way;
 it reports progress while it runs, and returns the credit with the outcome. Quota is the hub's too: it charges a job when registered
-and refunds it if the job ends with no transcript.
+and refunds it if the job ends with no transcript. On the stop signal (a deploy) it gives
+the credits it holds back unfinished instead, and the next server, granted them at once,
+picks each job up where it runs (app.hand_back_credits).
 
 On by setting HUB_URL and APP_SERVER_TOKEN; without them (local mode, development)
 the server schedules in its own memory, as before.
@@ -46,6 +48,10 @@ INSTANCE = os.environ.get("XHOSTD_INSTANCE_ID") or socket.gethostname()
 # How long RunPod may take to start fetching a file after it is submitted. Credits
 # keep RunPod from queueing, so this is generous.
 MEDIA_LINK_SECONDS = 6 * 3600
+
+# Set on the stop signal (app.hand_back_credits): the jobs this server runs are moving
+# to the next server, not ending.
+stopping = False
 
 
 class HubError(Exception):
@@ -195,6 +201,13 @@ class _ReportingRunPodJob(ivrit_audio.AsyncRunPodJob):
         report = _on_submit.get()
         if report and self.job_id:
             report(self.job_id, self.endpoint_id)
+
+    async def cancel(self):
+        # ivrit cancels the run whenever its stream is left, as it is when the stop signal
+        # stops the job here: then the run carries on, for the next server to reattach to.
+        if stopping:
+            return None
+        return await super().cancel()
 
 
 ivrit_audio.AsyncRunPodJob = _ReportingRunPodJob

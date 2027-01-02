@@ -392,12 +392,13 @@ async def lifespan(app: FastAPI):
     if HUB_MODE:
         log_message(f"Hub mode: jobs are scheduled by {hub.HUB_URL}; files waiting are kept "
                     + (f"in the bucket {media_store.BUCKET} too" if media_store.ENABLED else "on this server only"))
-        asyncio.create_task(credit_loop())
+        credit_task = asyncio.create_task(credit_loop())
         asyncio.create_task(media_sweep_loop())
 
     yield
 
     if HUB_MODE:
+        await hand_back_credits(credit_task)
         await hub.client.close()
     await db.close()
 
@@ -747,7 +748,7 @@ transcription_progress = {}
 # voice messages; this server keeps the files, sends each when granted a credit, and
 # saves the result to Drive. hub_jobs: jobs registered from this process (job_id ->
 # job_desc); hub_running: those it holds credits for (job_id -> {handle, pool, backend,
-# cancelled, task}). Both are rebuilt from the hub after a restart.
+# cancelled, finishing, task}). Both are rebuilt from the hub after a restart.
 HUB_MODE = hub.ENABLED and not in_local_mode
 # The ivrit.ai app's own site (app_site.py: web/, its config and sign-in sessions),
 # when this server runs from the app's repo. Its pages take "/"; /transcribe, where
@@ -755,6 +756,10 @@ HUB_MODE = hub.ENABLED and not in_local_mode
 APP_SITE = app_site.available() and not in_local_mode
 HUB_MAX_RUNNING = int(os.environ.get("HUB_MAX_RUNNING", "50"))
 HUB_HEARTBEAT_SECONDS = 30
+# How long the stop signal's handback may take (hand_back_credits): xhostd kills a public
+# instance 5 s after the signal, and uvicorn first waits up to 2 s of those for open
+# requests (--timeout-graceful-shutdown, launch.sh).
+HUB_HANDBACK_SECONDS = 2
 hub_jobs = {}
 hub_running = {}
 
@@ -5491,6 +5496,8 @@ async def transcribe_job(job_desc, hub_entry=None):
     consumed_seconds = 0
     transcript_delivered = False
     failure_reason = None
+    # Stopped by the stop signal: the job is not over, it moves to the next server.
+    moved = False
 
     try:
         log_message(f"{job_desc.user_email}: beginning transcription of {job_desc}, file name={job_desc.filename}")
@@ -5697,6 +5704,10 @@ async def transcribe_job(job_desc, hub_entry=None):
             raise e
         
         log_message(f"{job_desc.user_email}: done transcribing job {job_id}, audio duration was {duration}.")
+        if hub_entry is not None:
+            # Its outcome is settled from here: on the stop signal this job finishes rather
+            # than moving, or the next server would deliver it a second time.
+            hub_entry["finishing"] = True
 
         transcribe_done_time = time.time()
         made = made_on_server(
@@ -5783,6 +5794,8 @@ async def transcribe_job(job_desc, hub_entry=None):
             failure_reason = "errorTranscriptSaveFailed"
             await notify_job_finished(job_desc, "failed", None, failure_reason)
     except TimeoutError as e:
+        if hub_entry is not None:
+            hub_entry["finishing"] = True
         await db.incr_stat("job_timeouts", 1)
         if job_desc.job_type == PRIVATE:
             await db.incr_stat("job_timeouts_private", 1)
@@ -5792,12 +5805,18 @@ async def transcribe_job(job_desc, hub_entry=None):
         await record_unfinished_job(job_desc, "timeout")
         await notify_job_finished(job_desc, "failed", None, failure_reason)
     except Exception as e:
+        if hub_entry is not None:
+            hub_entry["finishing"] = True
         log_message(f"Error in transcription job {job_id}: {str(e)}")
         # A cause named before the error was raised (no RunPod endpoint) is kept.
         failure_reason = failure_reason or job_failure_reason(job_desc, e)
         await emit_upload_error(job_id, failure_reason)
         await record_unfinished_job(job_desc, "failed")
         await notify_job_finished(job_desc, "failed", None, failure_reason)
+    except asyncio.CancelledError:
+        # By the user (a cancel), or by the stop signal (hand_back_credits).
+        moved = hub.stopping
+        raise
     finally:
         try:
             # Clean up transcription progress tracking
@@ -5817,11 +5836,12 @@ async def transcribe_job(job_desc, hub_entry=None):
             # handlers above, the early return when the results upload fails, and
             # the handler around the TOC update. Runs after cleanup so the synthetic
             # "Being processed" entry /appdata/toc derives from running_jobs is gone
-            # before the durable failure entry replaces it.
+            # before the durable failure entry replaces it. A job moved to the next server
+            # has no outcome here.
             job_desc.outcome = ("done", None) if transcript_delivered else ("failed", failure_reason or "failed")
-            if not transcript_delivered:
+            if not transcript_delivered and not moved:
                 await handle_failed_job(job_desc, consumed_seconds, failure_reason)
-            if job_desc.uses_custom_runpod:
+            if job_desc.uses_custom_runpod and not moved:
                 await note_runpod_key_outcome(job_desc, transcript_delivered, failure_reason)
         # The job thread will terminate itself in the next iteration of the transcribe_job function
 
@@ -5977,16 +5997,19 @@ async def start_granted(grant: dict):
         # again: it is still running here, now under the new credit.
         running["handle"] = grant["handle"]
         return
-    job_desc = hub_jobs.get(job_id) or await rebuild_job_desc(grant)
-    if job_desc is None:
-        logger.error("Granted job %s cannot be run here (no Drive grant or RunPod key); failing it", job_id)
-        await hub.client.done(grant["handle"], "failed", error="lost")
-        await media_store.forget(job_id)
-        return
-    entry = {"handle": grant["handle"], "pool": grant.get("pool"), "backend": grant.get("backend_ref"),
-             "cancelled": False, "task": None, "report": asyncio.Event()}
+    # Held from here, with nothing awaited before: the stop signal hands every grant back,
+    # started or not.
+    entry = {
+        "handle": grant["handle"],
+        "pool": grant.get("pool"),
+        "backend": grant.get("backend_ref"),
+        "cancelled": False,
+        "finishing": False,
+        "task": None,
+        "report": asyncio.Event(),
+    }
     hub_running[job_id] = entry
-    entry["task"] = asyncio.create_task(run_granted(job_desc, entry))
+    entry["task"] = asyncio.create_task(run_granted(grant, entry))
 
 
 async def rebuild_job_desc(grant: dict):
@@ -6026,8 +6049,15 @@ async def rebuild_job_desc(grant: dict):
     )
 
 
-async def run_granted(job_desc, entry: dict):
-    job_id = job_desc.id
+async def run_granted(grant: dict, entry: dict):
+    job_id = grant["job_id"]
+    job_desc = hub_jobs.get(job_id) or await rebuild_job_desc(grant)
+    if job_desc is None:
+        hub_running.pop(job_id, None)
+        logger.error("Granted job %s cannot be run here (no Drive grant or RunPod key); failing it", job_id)
+        await hub.client.done(entry["handle"], "failed", error="lost")
+        await media_store.forget(job_id)
+        return
     heartbeat = asyncio.create_task(credit_heartbeat(job_desc, entry))
     outcome = ("failed", "failed")
     try:
@@ -6040,6 +6070,7 @@ async def run_granted(job_desc, entry: dict):
         if not entry["backend"] and job_id not in temp_files and not job_desc.get("shared_id"):
             # The file was kept by a server since replaced, not in the bucket, and
             # neither RunPod nor an edge had it: the user has to send it again.
+            entry["finishing"] = True
             log_message(f"{job_desc.user_email}: file for job {job_id} is gone; failing it")
             await record_unfinished_job(job_desc, "failed")
             await notify_job_finished(job_desc, "failed", None, "errorMediaLost")
@@ -6050,6 +6081,10 @@ async def run_granted(job_desc, entry: dict):
             await transcribe_job(job_desc, hub_entry=entry)
             outcome = job_desc.get("outcome") or outcome
     except asyncio.CancelledError:
+        if hub.stopping:
+            # The stop signal: the job is not over, it moves to the next server, which
+            # needs the credit (hand_back_credits) and the copy in the bucket.
+            raise
         outcome = ("failed", "cancelled")
     except Exception as e:
         logger.error("Running granted job %s failed: %r", job_id, e)
@@ -6063,10 +6098,7 @@ async def run_granted(job_desc, entry: dict):
                 del user_jobs[job_desc.user_email]
     status, error = outcome
     await hub.client.done(entry["handle"], status, error=error, duration=job_desc.duration)
-    # Cancelled may also be this server shutting down mid-job: then the next one needs
-    # the copy (and a cancel by the user leaves it to the sweep).
-    if error != "cancelled":
-        await media_store.forget(job_id)
+    await media_store.forget(job_id)
 
 
 async def media_sweep_loop():
@@ -6114,6 +6146,53 @@ async def credit_heartbeat(job_desc, entry: dict):
             if entry.get("task"):
                 entry["task"].cancel()
             return
+
+
+async def hand_back_credits(credit_task):
+    """Hub mode, on the stop signal (a deploy): give the hub back every credit this server
+    holds, so that the next server is granted them at once and picks each job up where it
+    runs (attach_runpod, transcribe_on_edge) instead of after CREDIT_LEASE_SECONDS.
+
+    A job moving stops here without an outcome: no refund, no Failed entry, no cancel of
+    its RunPod run or edge task, its copy in the bucket kept, no /credits/done; it is
+    released only once stopped, so nothing of it is written here after. One whose outcome
+    is settled (finishing: delivering its transcript, or failing) finishes instead.
+    Bounded by HUB_HANDBACK_SECONDS: a credit not handed back by then lapses, as after a
+    crash."""
+    hub.stopping = True
+    credit_task.cancel()
+    moving = {job_id: entry for job_id, entry in hub_running.items() if not entry["finishing"]}
+    finishing = [entry["task"] for entry in hub_running.values() if entry["finishing"]]
+    for entry in moving.values():
+        entry["task"].cancel()
+
+    async def hand_back(job_id, entry):
+        try:
+            await asyncio.wait([entry["task"]])
+            # Its RunPod run, should the last heartbeat not have carried it to the hub yet.
+            if entry["backend"] and await hub.client.progress(entry["handle"], backend_ref=entry["backend"]) is None:
+                logger.warning("Job %s was no longer this server's to hand back", job_id)
+                return False
+            await hub.client.release(entry["handle"])
+        except Exception as e:
+            logger.error("Could not hand job %s back to the hub: %r", job_id, e)
+            return False
+        log_message(f"Handed job {job_id} back to the hub")
+        return True
+
+    handbacks = [asyncio.create_task(hand_back(job_id, entry)) for job_id, entry in moving.items()]
+    if not handbacks and not finishing:
+        return
+    started = time.monotonic()
+    _, pending = await asyncio.wait(handbacks + finishing, timeout=HUB_HANDBACK_SECONDS)
+    for task in handbacks:
+        task.cancel()
+    handed = sum(1 for task in handbacks if task not in pending and task.result())
+    finished = sum(1 for task in finishing if task not in pending)
+    log_message(
+        f"Stop signal: handed {handed} of {len(handbacks)} job(s) back to the hub, and {finished} of "
+        f"{len(finishing)} finishing job(s) finished, in {time.monotonic() - started:.1f} s"
+    )
 
 
 async def event_loop():

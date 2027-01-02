@@ -73,4 +73,5 @@ if os.environ.get("HARNESS_TEST_LOGIN"):
     # Ahead of the pages, which answer every path otherwise.
     app.app.router.routes.insert(0, app.app.router.routes.pop())
 
-uvicorn.run(app.app, host="127.0.0.1", port=port, log_level="info")
+# As production runs it (launch.sh): open requests held up the stop signal's shutdown 2 s at most.
+uvicorn.run(app.app, host="127.0.0.1", port=port, log_level="info", timeout_graceful_shutdown=2)

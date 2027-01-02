@@ -147,6 +147,28 @@ Three queue types with configurable parallelism:
 
 Jobs go through: upload -> pre-transcoding (ffmpeg to OPUS) -> queue -> RunPod/local inference -> results.
 
+**Hub mode** (`HUB_URL` and `APP_SERVER_TOKEN` set; `hub.py`): Eliezer's hub schedules the jobs
+instead of these queues. Each transcoded file is registered there; the hub grants a credit; the
+server runs the job (on RunPod, or as an edge task when the credit is from the "edges" pool),
+renews the credit with `/credits/progress` and returns it with `/credits/done`. A credit whose
+server dies lapses after the hub's lease (5 min) and is granted again with the backend's job id,
+so a restarted server reattaches (`hub.attach_runpod`, `hub.transcribe_on_edge(attach=True)`)
+rather than starting over.
+
+On the stop signal (a deploy: SIGTERM, then uvicorn's lifespan shutdown) `hand_back_credits()`
+spares the new instance that wait. It cancels every job still waiting on its backend, granted
+but not started included, as a distinct outcome (`hub.stopping`): no refund, no Failed entry, no
+RunPod cancel (`_ReportingRunPodJob.cancel` declines while stopping), no edge-task cancel, the
+bucket copy kept, no `/credits/done`. Once a job has stopped, its credit is released
+(`/credits/release`, after a last `/credits/progress` carrying its RunPod job id), so the new
+instance is granted it at once and reattaches. A job whose outcome is settled (delivering its
+transcript, or failing: `finishing` in its `hub_running` entry) finishes instead, so no
+transcript is delivered twice. The credit loop's `/credits/wait` is cancelled first. The whole
+handback is bounded by `HUB_HANDBACK_SECONDS`: xhostd kills a public instance 5 s after the
+signal, and `launch.sh` has uvicorn wait at most 2 s of those for open requests
+(`--timeout-graceful-shutdown 2`). A credit not handed back in time lapses, as after a crash.
+Files still uploading or transcoding, not yet registered at the hub, are lost on deploy as before.
+
 ## Configuration
 
 ### CLI Arguments (`app.py` / `run.py`)
@@ -247,6 +269,7 @@ These are compile-time constants in `app.py` that require a code change to tune:
 | `HISTORY_HOURLY_BUCKETS` | 48 | Hourly job buckets served by `/stats` (48h) |
 | `HISTORY_DAILY_BUCKETS` | 30 | Daily job buckets served by `/stats` (30d) |
 | `HISTORY_LANGUAGE_DAYS` | 7 | Window for the per-language breakdown on `/stats` |
+| `HUB_HANDBACK_SECONDS` | 2s | Hub mode: how long the stop signal's handback of credits may take (`hand_back_credits`) |
 | `HISTORY_PRIVATE_VS_FREE_DAYS` | 30 | Recent window for the private (own RunPod key) vs free audio split on `/stats`; the since-launch column counts from the `stats_since` row that migration 0004 writes (2026-07-09 on prod, when its counters started) |
 
 ## External Services
@@ -463,7 +486,9 @@ no click-through, a delete button, the translated `failure_reason` in place of t
 "failed" text, and — only when `quota_refunded` — the `quotaRefunded` reassurance.
 
 Jobs whose completion the server never records at all (the process is killed mid-job; job
-state is in-memory only) still produce nothing. That is unchanged.
+state is in-memory only) still produce nothing. That is unchanged. In hub mode a job the stop
+signal moves to the next server (see [Job Queue](#job-queue)) has not failed: `transcribe_job`
+skips `handle_failed_job` and `note_runpod_key_outcome` for it.
 
 ### Full Google Drive
 
@@ -516,7 +541,9 @@ Two things act on it:
 ### Sessions
 
 The session lives entirely in the browser; the server keeps no session state, so restarts and
-deploys do not sign anyone out (in-flight jobs still die on deploy).
+deploys do not sign anyone out. In hub mode running jobs move to the new instance on deploy
+(see [Job Queue](#job-queue)); without the hub they still die, as do files still uploading or
+transcoding.
 
 - **Cookie.** `AuthCookies` (`session_cookie.py`) Fernet-encrypts a JSON payload
   `{v, user_email, refresh_token, runpod_token, runpod_key_load_failed}` with
