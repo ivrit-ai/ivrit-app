@@ -56,6 +56,23 @@ app.find_runpod_endpoint = _find_own_endpoint
 app.RUNPOD_V2_URL = f"{RUNPOD}/rest/v2"
 app.RUNPOD_JOBS_URL = f"{RUNPOD}/v2"
 
+# For test_hub_handback.py: a transcript's results file written a second late, its name
+# first added to the file HARNESS_SLOW_RESULTS names, so a stop signal can land mid-delivery.
+if os.environ.get("HARNESS_SLOW_RESULTS"):
+    import asyncio
+
+    _upload_file = app.file_storage_backend.upload_file
+
+    async def _slow_results(filename, *args, **kwargs):
+        stem = filename.removesuffix(".json.gz")
+        if stem != filename and "." not in stem and stem not in ("toc", "search"):
+            with open(os.environ["HARNESS_SLOW_RESULTS"], "a") as f:
+                f.write(filename + "\n")
+            await asyncio.sleep(1)
+        return await _upload_file(filename, *args, **kwargs)
+
+    app.file_storage_backend.upload_file = _slow_results
+
 # For browser tests: sign this browser in as the server's sign-in would (no Google).
 if os.environ.get("HARNESS_TEST_LOGIN"):
     from fastapi.responses import RedirectResponse
@@ -73,4 +90,5 @@ if os.environ.get("HARNESS_TEST_LOGIN"):
     # Ahead of the pages, which answer every path otherwise.
     app.app.router.routes.insert(0, app.app.router.routes.pop())
 
-uvicorn.run(app.app, host="127.0.0.1", port=port, log_level="info")
+# As production runs it (launch.sh): open requests held up the stop signal's shutdown 2 s at most.
+uvicorn.run(app.app, host="127.0.0.1", port=port, log_level="info", timeout_graceful_shutdown=2)
