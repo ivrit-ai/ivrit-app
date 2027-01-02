@@ -162,12 +162,18 @@ RunPod cancel (`_ReportingRunPodJob.cancel` declines while stopping), no edge-ta
 bucket copy kept, no `/credits/done`. Once a job has stopped, its credit is released
 (`/credits/release`, after a last `/credits/progress` carrying its RunPod job id), so the new
 instance is granted it at once and reattaches. A job whose outcome is settled (delivering its
-transcript, or failing: `finishing` in its `hub_running` entry) finishes instead, so no
-transcript is delivered twice. The credit loop's `/credits/wait` is cancelled first. The whole
-handback is bounded by `HUB_HANDBACK_SECONDS`: xhostd kills a public instance 5 s after the
-signal, and `launch.sh` has uvicorn wait at most 2 s of those for open requests
-(`--timeout-graceful-shutdown 2`). A credit not handed back in time lapses, as after a crash.
-Files still uploading or transcoding, not yet registered at the hub, are lost on deploy as before.
+transcript, failing, or returning its credit: `finishing` in its `hub_running` entry, where it
+stays until `/credits/done` has returned) is never moved: the handback waits for it, and if it
+is still unfinished when the server exits, it is cut off and returns its credit with the outcome
+it reached (done once its transcript is delivered, else failed, as any failed job). It can be
+delivered twice only if that `/credits/done` never reaches the hub (the hub unreachable, or
+the process killed first): then its credit lapses and the job is granted again, as after a
+crash. The credit loop's `/credits/wait` is cancelled first; a grant already on its way back
+in that answer at that instant is lost and lapses. The whole handback is bounded by
+`HUB_HANDBACK_SECONDS`: xhostd kills a public instance 5 s after the signal, and `launch.sh`
+has uvicorn wait at most 2 s of those for open requests (`--timeout-graceful-shutdown 2`). A
+credit not handed back in time lapses, as after a crash. Files still uploading or transcoding,
+not yet registered at the hub, are lost on deploy as before.
 
 ## Configuration
 

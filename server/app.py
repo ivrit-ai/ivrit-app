@@ -5814,8 +5814,9 @@ async def transcribe_job(job_desc, hub_entry=None):
         await record_unfinished_job(job_desc, "failed")
         await notify_job_finished(job_desc, "failed", None, failure_reason)
     except asyncio.CancelledError:
-        # By the user (a cancel), or by the stop signal (hand_back_credits).
-        moved = hub.stopping
+        # By the user (a cancel), or by the stop signal (hand_back_credits), which moves
+        # only a job not finishing; one finishing cut off as the server exits has failed.
+        moved = hub.stopping and hub_entry is not None and not hub_entry["finishing"]
         raise
     finally:
         try:
@@ -6053,9 +6054,12 @@ async def run_granted(grant: dict, entry: dict):
     job_id = grant["job_id"]
     job_desc = hub_jobs.get(job_id) or await rebuild_job_desc(grant)
     if job_desc is None:
-        hub_running.pop(job_id, None)
+        entry["finishing"] = True
         logger.error("Granted job %s cannot be run here (no Drive grant or RunPod key); failing it", job_id)
-        await hub.client.done(entry["handle"], "failed", error="lost")
+        try:
+            await hub.client.done(entry["handle"], "failed", error="lost")
+        finally:
+            hub_running.pop(job_id, None)
         await media_store.forget(job_id)
         return
     heartbeat = asyncio.create_task(credit_heartbeat(job_desc, entry))
@@ -6081,23 +6085,30 @@ async def run_granted(grant: dict, entry: dict):
             await transcribe_job(job_desc, hub_entry=entry)
             outcome = job_desc.get("outcome") or outcome
     except asyncio.CancelledError:
-        if hub.stopping:
+        if hub.stopping and not entry["finishing"]:
             # The stop signal: the job is not over, it moves to the next server, which
             # needs the credit (hand_back_credits) and the copy in the bucket.
             raise
-        outcome = ("failed", "cancelled")
+        # A cancel by the user; or a finishing job cut off as the server exits: the
+        # outcome it reached.
+        outcome = (entry["finishing"] and job_desc.get("outcome")) or ("failed", "cancelled")
     except Exception as e:
         logger.error("Running granted job %s failed: %r", job_id, e)
     finally:
         heartbeat.cancel()
-        hub_running.pop(job_id, None)
         hub_jobs.pop(job_id, None)
         if job_desc.user_email in user_jobs:
             user_jobs[job_desc.user_email].discard(job_id)
             if not user_jobs[job_desc.user_email]:
                 del user_jobs[job_desc.user_email]
+    # Settled: the stop signal waits for the credit's return rather than moving the job,
+    # which is held (in hub_running) until the hub has the outcome.
+    entry["finishing"] = True
     status, error = outcome
-    await hub.client.done(entry["handle"], status, error=error, duration=job_desc.duration)
+    try:
+        await hub.client.done(entry["handle"], status, error=error, duration=job_desc.duration)
+    finally:
+        hub_running.pop(job_id, None)
     await media_store.forget(job_id)
 
 
@@ -6156,7 +6167,8 @@ async def hand_back_credits(credit_task):
     A job moving stops here without an outcome: no refund, no Failed entry, no cancel of
     its RunPod run or edge task, its copy in the bucket kept, no /credits/done; it is
     released only once stopped, so nothing of it is written here after. One whose outcome
-    is settled (finishing: delivering its transcript, or failing) finishes instead.
+    is settled (finishing: delivering its transcript, failing, or returning its credit) is
+    waited for instead; cut off at exit, it returns its credit with the outcome it reached.
     Bounded by HUB_HANDBACK_SECONDS: a credit not handed back by then lapses, as after a
     crash."""
     hub.stopping = True
